@@ -99,6 +99,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Worker mode (REQ-RUNTIME-002, Igor 0.11): `BeaconRequestTransactionListener` no longer keeps the main `Request` on the shared service between `kernel.request` and `kernel.terminate`; it keeps the start time only and reads the request from the `TerminateEvent`. Transactions are unchanged (same name, method and status code). Dev: `igor-php/igor-php` accepts `^0.11.0` (supersedes #71).
+- Demo: Symfony 8.2.
 
 ## [1.27.1] - 2026-11-20
 
