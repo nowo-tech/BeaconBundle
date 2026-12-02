@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Rector\Config\RectorConfig;
+use Rector\DeadCode\Rector\ClassMethod\RemoveEmptyClassMethodRector;
 use Rector\DeadCode\Rector\ClassMethod\RemoveUnusedPublicMethodParameterRector;
 use Rector\Symfony\CodeQuality\Rector\Class_\EventSubscriberToAttributeRector;
 use Rector\Symfony\Symfony80\Rector\Class_\RemoveEraseCredentialsRector;
@@ -45,6 +46,11 @@ return RectorConfig::configure()
             __DIR__ . '/src/EventListener/BeaconWorkerMemoryListener.php',
             __DIR__ . '/src/Messenger/FailureTransport/FailureTransportRecorder.php',
             __DIR__ . '/src/Messenger/RemoteRetry/RemoteCommandPoller.php',
+        ],
+        // The anonymous controller in this test needs a real (empty) show() method: the snapshot resolves
+        // the callable's method name, so removing it would change what the test asserts.
+        RemoveEmptyClassMethodRector::class => [
+            __DIR__ . '/tests/Unit/CoverageCompletionTest.php',
         ],
         // Public API: the rule drops a parameter of a public listener method (a signature change visible to hosts
         // that call it directly). Same files as above; revisit at the next major.
