@@ -88,6 +88,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Dependency updates (2026-12): rector/rector 2.9.4 (fixes the make rector-dry crash after the PHPStan 2.4 update).
 - PHP 8.6: `composer.json` allows PHP below 8.7 (was below 8.6). CI adds a forward-compatibility workflow with a
   PHP 8.6 cell and a Symfony 8.2 cell (stable Symfony 8.2.0).
 - Igor 0.11: `igor-baseline.json` documents the `spanBuffer` / `breadcrumbBuffer` collaborators of `TraceableBeaconHttpClient` (own `kernel.reset` services) and the intentional `set_error_handler` / `register_shutdown_function` calls of the two PHP error handlers. No code change.
