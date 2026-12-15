@@ -87,6 +87,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_beacon.dsn_policy` (owner decision 2026-12-15): `on_missing` (default `ignore`) and `on_invalid` (default `warn`),
+  each `ignore` | `warn` | `fail`, for `BEACON_DSN` (`nowo_beacon.dsn`) and, with remote Messenger commands enabled,
+  `BEACON_WORKER_KEY` (`messenger.remote_retry.worker_key`). Env-only (never from the database). See
+  [CONFIGURATION.md](CONFIGURATION.md#dsn-policy-128).
+  - `warn` writes one line per process and per problem with `error_log()` (stderr for the CLI and FrankenPHP), never
+    through the PSR logger (the Beacon Monolog handler would loop). The line names the value and the reason, never the
+    DSN or the key.
+  - `fail` writes the same line at error level and makes `nowo:beacon:test --check-only` exit 1 (the deploy / CI gate).
+    It never aborts the kernel or a request, and never takes the instance out of traffic.
+- `nowo:beacon:test --check-only` applies the policy and also checks the worker key when `remote_retry` is enabled.
+- HealthKit probe `beacon_dsn` (group `ready`, **non-critical**), registered when `nowo-tech/health-kit-bundle` is
+  installed: `ok` (valid, or problem with `ignore`), `degraded` (`warn` or `fail`, never `error`: a monitoring
+  misconfiguration must not make `/health/ready` answer 503). Its data holds the states and actions only.
+- `Envelope\NullEnvelopeTransport`: drops Envelopes (`send()` returns false, `getDsn()` throws `LogicException`).
+- `Dsn\DsnPolicy`, `Dsn\DsnCheck`, `Dsn\DsnPolicyReporter`, `Dsn\DsnPolicyChecker`, `Bridge\HealthKit\BeaconDsnProbe`;
+  `ResolvedBeaconCredentials::dsnState()` / `workerKeyState()` (`ok` | `missing` | `invalid`).
+
+### Changed
+
+- **A malformed DSN no longer throws at runtime.** `BeaconClientFactory::create()` returned a `NullBeaconClient` for an
+  empty DSN but threw `InvalidBeaconDsnException` for a malformed one, the first time the client was built, which broke
+  the error / console / Messenger listeners and the Monolog handler. It now returns a `NullBeaconClient` and reports per
+  `dsn_policy.on_invalid` (default: one warning). Static and `credentials_provider` modes behave the same. A literal
+  (non-env) malformed DSN still fails container compilation, as does a literal malformed worker key.
+- Audit ZKH (1.28.0 review): `nowo:beacon:test` (real send and `--check-only` with `enabled: false`), the rotate
+  command and the resolver's previous-DSN warning also mask the parser reason, so a key typed in the scheme position
+  never appears; with `dsn_policy` wired, the remote-command poller leaves the "cannot run" message to the policy
+  reporter (`ignore` is silent, no Monolog record); `nowo.beacon.sync_transport` is declared as
+  `EnvelopeTransportInterface`; the `BeaconClientFactory` factory methods are marked `@internal`.
+- `BeaconClientFactory::createSyncTransport()` (the Messenger handler's transport in `transport.mode: messenger`) no
+  longer throws for a disabled, empty or malformed DSN: it returns a `NullEnvelopeTransport` and reports per
+  `dsn_policy`, so a worker never retries every `SendBeaconEnvelopeMessage` forever. Its declared return type widens from
+  `EnvelopeTransport` to `EnvelopeTransportInterface` (it is a container factory; the bundle never called
+  `EnvelopeTransport`-only methods on it).
+- `nowo:beacon:test --check-only` exits 0 for a missing or invalid DSN unless the policy for it is `fail` (it exited 1).
+  Without `--check-only` (a real test send) a missing or invalid DSN still exits 1.
+- DSN parse reasons in `nowo:beacon:test`, the credentials resolver problems / warnings and the remote-retry problem
+  mask quoted fragments (`Unsupported DSN scheme "***"`), and fall back to the generic format hint when the message would
+  still contain part of the value.
+- `BeaconClientFactory`, `BeaconCredentialsResolver`, `RemoteRetryCredentials` and `TestConnectionCommand` get an
+  optional last constructor argument (`$dsnPolicy`); existing calls keep working.
+
 ## [1.27.2] - 2026-12-13
 
 ### Changed

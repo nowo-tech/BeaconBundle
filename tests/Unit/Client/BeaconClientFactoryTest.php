@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Unit\Client;
 
-use InvalidArgumentException;
 use Nowo\BeaconBundle\Client\BeaconClient;
 use Nowo\BeaconBundle\Client\BeaconClientFactory;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
-use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\AsyncEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\MessengerEnvelopeTransport;
+use Nowo\BeaconBundle\Envelope\NullEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\PendingTransportRegistry;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -48,12 +48,15 @@ final class BeaconClientFactoryTest extends TestCase
         self::assertNotNull($client->captureMessage('ping', 'info'));
     }
 
-    public function testCreateThrowsOnInvalidDsn(): void
+    public function testCreateReturnsNullClientOnInvalidDsnSince128(): void
     {
-        $factory = new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient());
+        $lines   = [];
+        $factory = new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient(), dsnPolicy: new DsnPolicyReporter(writer: static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        }));
 
-        $this->expectException(InvalidBeaconDsnException::class);
-        $factory->create(true, 'https://pubkey:secret@beacon.example.com/not-a-number', 'test', null, 'h', true, 5.0);
+        self::assertInstanceOf(NullBeaconClient::class, $factory->create(true, 'https://pubkey:secret@beacon.example.com/not-a-number', 'test', null, 'h', true, 5.0));
+        self::assertCount(1, $lines, 'default on_invalid: warn');
     }
 
     public function testSyncModeUsesTheBoundedClientAndBackgroundModesTheFullOne(): void
@@ -102,12 +105,11 @@ final class BeaconClientFactoryTest extends TestCase
         self::assertSame('https://beacon.example.com/api/5/envelope/', $transport->getDsn()->getEnvelopeUrl());
     }
 
-    public function testCreateSyncTransportRequiresEnabledDsn(): void
+    public function testCreateSyncTransportIsANoOpWhenDisabled(): void
     {
         $factory = new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient());
 
-        $this->expectException(InvalidArgumentException::class);
-        $factory->createSyncTransport(false, 'https://pubkey:secret@beacon.example.com/5');
+        self::assertInstanceOf(NullEnvelopeTransport::class, $factory->createSyncTransport(false, 'https://pubkey:secret@beacon.example.com/5'));
     }
 
     public function testCreateWithAsyncTransportRegistersPending(): void

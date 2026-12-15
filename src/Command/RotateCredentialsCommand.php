@@ -12,6 +12,7 @@ use Nowo\BeaconBundle\Credentials\BeaconCredentialsStoreInterface;
 use Nowo\BeaconBundle\Credentials\ResolvedBeaconCredentials;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
 use SensitiveParameter;
@@ -180,7 +181,7 @@ final class RotateCredentialsCommand extends Command
             try {
                 $parsed = $this->parser->parse($newDsn);
             } catch (InvalidBeaconDsnException $e) {
-                return 'Invalid new Beacon DSN: ' . $e->getMessage();
+                return 'Invalid new Beacon DSN: ' . DsnPolicy::safeReason($e->getMessage(), $newDsn);
             }
 
             if (!$this->resolver->isOriginAllowed($parsed->getOrigin())) {

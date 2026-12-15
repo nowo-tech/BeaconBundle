@@ -149,7 +149,8 @@ final class RemoteCommandPoller implements EventSubscriberInterface
         $now     = $this->now();
         $problem = $this->credentials->problem();
         if ($problem !== null) {
-            if (!$this->problemLogged) {
+            // 1.28.0 (audit ZKH-L2): with nowo_beacon.dsn_policy the policy reporter owns this message (ignore = silent).
+            if (!$this->problemLogged && !$this->credentials->hasDsnPolicy()) {
                 $this->logger?->warning('Beacon remote Messenger commands are enabled but cannot run: {problem}', ['problem' => $problem]);
                 // @igor-ignore - Per-process poll state (no request data), reset on WorkerStartedEvent.
                 $this->problemLogged = true;

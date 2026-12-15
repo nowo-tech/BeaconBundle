@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Client;
 
 use Closure;
-use InvalidArgumentException;
 use Nowo\Beacon\Breadcrumb\BreadcrumbBuffer as CoreBreadcrumbBuffer;
 use Nowo\Beacon\Scope\Scope as CoreScope;
 use Nowo\Beacon\Span\SpanBuffer as CoreSpanBuffer;
@@ -18,11 +17,13 @@ use Nowo\BeaconBundle\Credentials\ResolvingEnvelopeTransport;
 use Nowo\BeaconBundle\Credentials\RotatingEnvelopeTransport;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\AsyncEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\Envelope\MessengerEnvelopeTransport;
+use Nowo\BeaconBundle\Envelope\NullEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\PendingTransportRegistry;
 use Nowo\BeaconBundle\Envelope\SendOptions;
 use Nowo\BeaconBundle\Envelope\TransportResult;
@@ -45,6 +46,8 @@ final class BeaconClientFactory
 {
     private readonly IngestPathResolver $ingestPaths;
 
+    private readonly DsnPolicyReporter $dsnPolicy;
+
     public function __construct(
         private readonly BeaconDsnParser $parser,
         private readonly HttpClientInterface $httpClient,
@@ -60,12 +63,20 @@ final class BeaconClientFactory
         private readonly CoreTraceIdProvider|TraceIdProvider|null $traceIdProvider = null,
         private readonly ?HttpClientInterface $syncHttpClient = null,
         ?IngestPathResolver $ingestPaths = null,
+        ?DsnPolicyReporter $dsnPolicy = null,
     ) {
         $this->ingestPaths = $ingestPaths ?? new IngestPathResolver();
+        $this->dsnPolicy   = $dsnPolicy ?? new DsnPolicyReporter();
     }
 
     /**
      * Create a synchronous HTTP Envelope transport (used by Messenger workers and as the base for wrappers).
+     *
+     * Never throws (1.28.0): disabled, an empty or a malformed DSN gives a {@see NullEnvelopeTransport} that drops the
+     * Envelope (a handler that threw would retry every message forever), and `nowo_beacon.dsn_policy` decides whether
+     * the empty / malformed DSN is reported (once per process, the reason only).
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createSyncTransport(
         bool $enabled,
@@ -73,12 +84,21 @@ final class BeaconClientFactory
         ?string $dsn,
         bool $verifyPeer = true,
         float $timeout = 5.0,
-    ): EnvelopeTransport {
-        $parsed = $this->requireParsedDsn($enabled, $dsn);
+    ): EnvelopeTransportInterface {
+        if (!$enabled) {
+            return new NullEnvelopeTransport();
+        }
+
+        $check = $this->dsnPolicy->policy()->dsnCheck($dsn, $this->parser);
+        if ($check->isProblem()) {
+            $this->dsnPolicy->report($check);
+
+            return new NullEnvelopeTransport();
+        }
 
         return new EnvelopeTransport(
             $this->httpClient,
-            $parsed,
+            $this->parser->parse(trim((string) $dsn)),
             $verifyPeer,
             $timeout,
             $this->logger,
@@ -88,6 +108,9 @@ final class BeaconClientFactory
 
     /**
      * Create a live client or {@see NullBeaconClient} after the DSN env value is resolved.
+     *
+     * Never throws (1.28.0): an empty or malformed DSN gives a {@see NullBeaconClient}, and `nowo_beacon.dsn_policy`
+     * decides whether that is reported ({@see DsnPolicyReporter}, once per process, the reason only).
      *
      * @param array{
      *     environment?: bool,
@@ -102,6 +125,8 @@ final class BeaconClientFactory
      * } $send Outbound context switches (`send.*`)
      * @param callable(array<string, mixed>): (?array<string, mixed>)|null $beforeSend
      * @param string $transportMode One of `sync`, `async`, `messenger`
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function create(
         bool $enabled,
@@ -116,12 +141,18 @@ final class BeaconClientFactory
         mixed $beforeSend = null,
         string $transportMode = 'sync',
     ): BeaconClientInterface {
-        $dsn = trim((string) $dsn);
-        if (!$enabled || $dsn === '') {
+        if (!$enabled) {
             return new NullBeaconClient();
         }
 
-        $parsed  = $this->parser->parse($dsn);
+        $check = $this->dsnPolicy->policy()->dsnCheck($dsn, $this->parser);
+        if ($check->isProblem()) {
+            $this->dsnPolicy->report($check);
+
+            return new NullBeaconClient();
+        }
+
+        $parsed  = $this->parser->parse(trim((string) $dsn));
         $builder = $this->envelopeBuilder($environment, $release, $serverName, $send);
         // `sync` blocks the caller, so it uses the client whose Retry-After wait is bounded (REQ-RUNTIME-001);
         // `async` and `messenger` send in the background and keep honouring the full Retry-After.
@@ -155,6 +186,8 @@ final class BeaconClientFactory
      * @param array<string, bool> $send Outbound context switches (`send.*`)
      * @param callable(array<string, mixed>): (?array<string, mixed>)|null $beforeSend
      * @param string $transportMode One of `sync`, `async`, `messenger`
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createResolving(
         BeaconCredentialsResolver $resolver,
@@ -199,6 +232,8 @@ final class BeaconClientFactory
     /**
      * Synchronous transport of the Messenger handler when `nowo_beacon.credentials_provider` is set (1.25): it POSTs with
      * the credentials valid when the message is handled.
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createResolvingSyncTransport(
         BeaconCredentialsResolver $resolver,
@@ -292,15 +327,5 @@ final class BeaconClientFactory
         }
 
         return new MessengerEnvelopeTransport($this->messageBus, $sync->getDsn());
-    }
-
-    private function requireParsedDsn(bool $enabled, #[SensitiveParameter] ?string $dsn): BeaconDsn
-    {
-        $dsn = trim((string) $dsn);
-        if (!$enabled || $dsn === '') {
-            throw new InvalidArgumentException('Beacon sync transport requires an enabled non-empty DSN.');
-        }
-
-        return $this->parser->parse($dsn);
     }
 }

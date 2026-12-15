@@ -8,6 +8,7 @@
   - [`send.*` context switches](#send-context-switches)
 - [Ingest paths (versioned, legacy fallback)](#ingest-paths-versioned-legacy-fallback)
 - [Credentials provider and rotation (1.25+)](#credentials-provider-and-rotation-125)
+- [DSN policy (1.28+)](#dsn-policy-128)
 - [Timeout hierarchy (REQ-RUNTIME-001)](#timeout-hierarchy-req-runtime-001)
 - [Translations](#translations)
 - [Important behavior](#important-behavior)
@@ -53,6 +54,9 @@ Symfony Beacon rejects public-key-only authentication when the API key has a sec
 nowo_beacon:
     enabled: true
     dsn: '%env(string:default::BEACON_DSN)%'
+    dsn_policy:                        # 1.28+: missing / malformed BEACON_DSN and BEACON_WORKER_KEY at runtime
+        on_missing: ignore             # ignore | warn | fail
+        on_invalid: warn               # ignore | warn | fail
     environment: '%kernel.environment%'
     release: '%env(string:default::BEACON_RELEASE)%'
     server_name: null
@@ -260,6 +264,83 @@ until the credentials change.
   the new key once it knows it).
 - `nowo:beacon:credentials:rotate --dsn|--worker-key [--grace=86400]`: see [USAGE](USAGE.md#credentials-from-a-database-and-rotation-125).
 
+## DSN policy (1.28+)
+
+`nowo_beacon.dsn_policy` decides what a **missing** (empty) or **invalid** (malformed) value does at runtime, for
+`BEACON_DSN` (`nowo_beacon.dsn`) and, when `messenger.remote_retry.enabled` is true, `BEACON_WORKER_KEY`
+(`messenger.remote_retry.worker_key`). With a `credentials_provider` the effective values are checked (provider record
+over configuration).
+
+| Setting | Type | Default | Secret | Env-only |
+|---|---|---|---|---|
+| `dsn_policy.on_missing` | `ignore` \| `warn` \| `fail` | `ignore` (as before 1.28) | no | yes (wiring / security, REQ-RUNTIME-004) |
+| `dsn_policy.on_invalid` | `ignore` \| `warn` \| `fail` | `warn` | no | yes (wiring / security, REQ-RUNTIME-004) |
+
+Whatever the action, Beacon is off for that value (a `NullBeaconClient`, or no remote-command polling) and nothing
+throws:
+
+| Action | Runtime | `nowo:beacon:test --check-only` | HealthKit `beacon_dsn` probe |
+|---|---|---|---|
+| `ignore` | silent | note, exit 0 | `ok` |
+| `warn` | one line per process: `[nowo_beacon] warning: …` | warning, exit 0 | `degraded` |
+| `fail` | one line per process: `[nowo_beacon] error: …` | error, **exit 1** | `degraded` (never `error`) |
+
+- **What counts as invalid**: a DSN refused by the parser (see [DSN format](#dsn-format)); a worker key that is not `bwk_`
+  followed by at least 43 base64url characters (`WorkerKey::isValid()`); with a provider, a provider value that was
+  refused (malformed, or an origin outside `credentials_allowed_origins`) when there is no configured fallback, and a
+  configured worker key withheld from a provider DSN on another origin.
+- **Where the line goes**: `error_log()`, i.e. stderr for the CLI and FrankenPHP, the SAPI error log under PHP-FPM, never
+  the PSR logger (the Beacon Monolog handler would loop back into the client being built). It names the value
+  (`Beacon DSN (BEACON_DSN)`, `Beacon worker key (BEACON_WORKER_KEY)`), the state, the reason and the action, **never the
+  DSN or the key**.
+- **When**: the first time the client is built (static mode), the first read after the credentials provider is consulted
+  (provider mode; before the first request / command / worker start the configuration alone is not reported), and on the
+  first remote-command poll (worker key).
+- **Once per process**: each problem (DSN / worker key × missing / invalid) is written once for the life of the service
+  and never reset per request. In a FrankenPHP worker with the kernel kept alive that is once per worker; under PHP-FPM,
+  once per request that builds the client.
+- **Compile time**: a literal (non-`%env()%`) malformed DSN or worker key still fails container compilation, and
+  `remote_retry.enabled` without any worker key source is still refused by the configuration.
+- **`nowo_beacon.enabled: false`**: no policy applies; `--check-only` behaves as before.
+- **Literal empty `dsn: ''`** (no `%env()%`): the null client is wired at compile time, so no runtime line is written;
+  `--check-only` and the HealthKit probe still report it per `on_missing`.
+- **Provider mode**: when the credentials provider supplies a valid DSN, it wins and nothing is reported, even if the
+  configured `BEACON_DSN` fallback is malformed (it is not used).
+- **Messenger transport** (`transport.mode: messenger`): the worker's synchronous transport follows the same policy; with
+  an empty or malformed DSN the handler drops each Envelope (`NullEnvelopeTransport`) instead of throwing, so messages are
+  not retried forever nor sent to the failure transport.
+- The HealthKit probe is registered only when `nowo-tech/health-kit-bundle` is installed (name `beacon_dsn`, group
+  `ready`, **non-critical**). It reports `degraded` at worst, never `error`: a monitoring misconfiguration must never take
+  the instance out of traffic (owner decision 2026-12-15); the gate for `fail` is `--check-only`. Its data holds the
+  states (`dsn`, `worker_key` → `ok` | `missing` | `invalid`) and actions (`dsn_action`, `worker_key_action`), its
+  message the reasons.
+
+Recommended setup (production gates the deploy, development stays quiet):
+
+```yaml
+nowo_beacon:
+    dsn: '%env(trim:string:default::BEACON_DSN)%'
+
+when@prod:
+    nowo_beacon:
+        dsn_policy:
+            on_missing: warn
+            on_invalid: fail
+
+when@dev:
+    nowo_beacon:
+        dsn_policy: { on_missing: ignore, on_invalid: ignore }
+
+when@test:
+    nowo_beacon:
+        dsn_policy: { on_missing: ignore, on_invalid: ignore }
+```
+
+```bash
+# deploy / CI, after cache:warmup: exits 1 when a value is missing or malformed and the policy says fail
+php bin/console nowo:beacon:test --check-only --env=prod
+```
+
 ## Ingest paths (versioned, legacy fallback)
 
 Beacon 1.147 serves versioned canonical ingest paths (decision D-20261110-04) and keeps the unversioned paths as
@@ -392,7 +473,8 @@ Run `bin/console cache:clear` after adding a new file.
 
 ## Important behavior
 
-- Empty `dsn` means the bundle wires `NullBeaconClient`.
+- Empty `dsn` means the bundle wires `NullBeaconClient`. Since 1.28 a malformed env DSN does too (it no longer throws);
+  `dsn_policy` decides whether either is reported ([DSN policy](#dsn-policy-128)).
 - `ignore_exceptions` only affects the automatic listeners and the Monolog handler. Manual `captureException()` calls still send unless your own code avoids them.
 - `ignore_paths` only affects the HTTP exception listener and `auto_http_transaction`. Console / Messenger listeners are unaffected.
 - `ignore_routes` and `http_transaction_sample_rate` only affect `auto_http_transaction`; exceptions on those routes are still reported.

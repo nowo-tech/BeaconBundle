@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Command;
 
 use Nowo\BeaconBundle\Connection\BeaconConnectionTester;
+use Nowo\BeaconBundle\Dsn\DsnCheck;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyChecker;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -14,6 +17,10 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 
 /**
  * Console probe for Symfony Beacon connectivity using the configured DSN.
+ *
+ * 1.28.0: with `--check-only` it applies `nowo_beacon.dsn_policy` to the DSN and, when remote Messenger commands are
+ * enabled, to the worker key. A missing or invalid value is printed with its reason (never the value); the exit code is
+ * non-zero only when the policy for that problem is `fail` (the deploy / CI gate), zero for `ignore` and `warn`.
  */
 #[AsCommand(
     name: 'nowo:beacon:test',
@@ -23,6 +30,7 @@ final class TestConnectionCommand extends Command
 {
     public function __construct(
         private readonly BeaconConnectionTester $tester,
+        private readonly ?DsnPolicyChecker $dsnPolicy = null,
     ) {
         parent::__construct();
     }
@@ -50,7 +58,16 @@ final class TestConnectionCommand extends Command
         $io        = new SymfonyStyle($input, $output);
         $checkOnly = (bool) $input->getOption('check-only');
         $message   = (string) $input->getOption('message');
-        $result    = $this->tester->test($checkOnly, $message);
+
+        $policyFails = false;
+        if ($checkOnly && $this->dsnPolicy?->isEnabled() === true) {
+            [$dsnUsable, $policyFails] = $this->applyDsnPolicy($io, $this->dsnPolicy->checks());
+            if (!$dsnUsable) {
+                return $policyFails ? Command::FAILURE : Command::SUCCESS;
+            }
+        }
+
+        $result = $this->tester->test($checkOnly, $message);
 
         $target = $result->getTarget();
         if ($target !== []) {
@@ -74,11 +91,48 @@ final class TestConnectionCommand extends Command
         if ($result->isSuccess()) {
             $io->success($result->getMessage());
 
-            return Command::SUCCESS;
+            return $policyFails ? Command::FAILURE : Command::SUCCESS;
         }
 
         $io->error($result->getMessage());
 
         return Command::FAILURE;
+    }
+
+    /**
+     * Print every policy check; whether the DSN is usable and whether any check fails under the policy.
+     *
+     * @param list<DsnCheck> $checks
+     *
+     * @return array{0: bool, 1: bool}
+     */
+    private function applyDsnPolicy(SymfonyStyle $io, array $checks): array
+    {
+        $dsnUsable = true;
+        $fails     = false;
+        foreach ($checks as $check) {
+            if (!$check->isProblem()) {
+                if ($check->subject === DsnCheck::SUBJECT_WORKER_KEY) {
+                    $io->writeln($check->describe());
+                }
+
+                continue;
+            }
+
+            if ($check->subject === DsnCheck::SUBJECT_DSN) {
+                $dsnUsable = false;
+            }
+
+            if ($check->fails()) {
+                $io->error($check->describe());
+                $fails = true;
+            } elseif ($check->action === DsnPolicy::WARN) {
+                $io->warning($check->describe());
+            } else {
+                $io->note($check->describe());
+            }
+        }
+
+        return [$dsnUsable, $fails];
     }
 }

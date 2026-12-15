@@ -15,6 +15,7 @@ use ValueError;
 
 use function constant;
 use function gc_collect_cycles;
+use function max;
 use function memory_get_usage;
 
 final class IngestPathResolverTest extends TestCase
@@ -188,17 +189,22 @@ final class IngestPathResolverTest extends TestCase
         gc_collect_cycles();
         $before = memory_get_usage();
 
+        // The bound is checked after the loop: PHPUnit's per-assertion bookkeeping (5,000 calls) is not the resolver's memory.
+        $largest = 0;
         for ($i = 0; $i < 5000; ++$i) {
             $target = $this->dsn('https://pk:sk@host-' . $i . '.example.com/' . ($i + 1));
             if ($resolver->versionedAnswered($target, 404)) {
                 $resolver->legacyAnswered($target, 202);
             }
-            self::assertLessThanOrEqual(IngestPathResolver::MAX_ENTRIES, $resolver->count());
+            $largest = max($largest, $resolver->count());
         }
         gc_collect_cycles();
+        $grown = memory_get_usage() - $before;
+
+        self::assertLessThanOrEqual(IngestPathResolver::MAX_ENTRIES, $largest);
 
         self::assertSame(IngestPathResolver::MAX_ENTRIES, $resolver->count());
-        self::assertLessThan(64 * 1024, memory_get_usage() - $before);
+        self::assertLessThan(64 * 1024, $grown);
         self::assertTrue($resolver->isProbing($this->dsn('https://pk:sk@host-0.example.com/1')), 'oldest targets were dropped');
         self::assertFalse($resolver->useVersioned($this->dsn('https://pk:sk@host-4999.example.com/5000')));
     }

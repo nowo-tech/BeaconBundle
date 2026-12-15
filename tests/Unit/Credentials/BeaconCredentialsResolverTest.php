@@ -124,7 +124,7 @@ final class BeaconCredentialsResolverTest extends TestCase
         self::assertSame(ResolvedBeaconCredentials::SOURCE_CONFIG, $resolved->dsnSource);
         self::assertSame(ResolvedBeaconCredentials::SOURCE_CONFIG, $resolved->workerKeySource);
         self::assertSame([
-            'The Beacon DSN of the credentials provider is invalid (Unsupported DSN scheme "ftp". Use http or https.); using the configured DSN.',
+            'The Beacon DSN of the credentials provider is invalid (Unsupported DSN scheme "***". Use http or https.); using the configured DSN.',
             'The Beacon worker key of the credentials provider is not a "bwk_…" key; using the configured worker key.',
         ], $this->logger->messages('warning'));
         $this->assertNoSecretLogged();

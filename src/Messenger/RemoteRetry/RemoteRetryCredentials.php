@@ -9,6 +9,9 @@ use LogicException;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnCheck;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use SensitiveParameter;
 use SensitiveParameterValue;
@@ -53,6 +56,7 @@ final class RemoteRetryCredentials
         #[SensitiveParameter]
         mixed $rawWorkerKey,
         private readonly ?BeaconCredentialsResolver $resolver = null,
+        private readonly ?DsnPolicyReporter $dsnPolicy = null,
     ) {
         $this->rawDsn       = new SensitiveParameterValue($rawDsn);
         $this->rawWorkerKey = new SensitiveParameterValue($rawWorkerKey);
@@ -76,18 +80,31 @@ final class RemoteRetryCredentials
 
     /**
      * Why remote commands cannot run (null when DSN and worker key are usable).
+     *
+     * 1.28.0: a missing or invalid worker key is also reported per `nowo_beacon.dsn_policy` (once per process, the
+     * reason only); the DSN is reported by the Beacon client.
      */
     public function problem(): ?string
     {
         if ($this->resolver instanceof BeaconCredentialsResolver) {
             $resolved = $this->resolver->resolve();
+            $this->dsnPolicy?->report($this->dsnPolicy->policy()->checkFor(DsnCheck::SUBJECT_WORKER_KEY, $resolved->workerKeyState(), $resolved->workerKeyProblem()));
 
             return $resolved->dsnProblem() ?? $resolved->workerKeyProblem();
         }
 
         $this->resolve();
+        $this->dsnPolicy?->report($this->dsnPolicy->policy()->workerKeyCheck($this->rawWorkerKey->getValue()));
 
         return $this->problem;
+    }
+
+    /**
+     * 1.28.0: whether `nowo_beacon.dsn_policy` reports the problems of {@see problem()} (then nobody else should).
+     */
+    public function hasDsnPolicy(): bool
+    {
+        return $this->dsnPolicy instanceof DsnPolicyReporter;
     }
 
     /**
@@ -185,7 +202,7 @@ final class RemoteRetryCredentials
             $this->dsn = $this->parser->parse($dsn);
         } catch (InvalidBeaconDsnException $e) {
             // @igor-ignore - Derived once per process from immutable configuration / env.
-            $this->problem = 'Invalid Beacon DSN: ' . $e->getMessage();
+            $this->problem = 'Invalid Beacon DSN: ' . DsnPolicy::safeReason($e->getMessage(), $dsn);
 
             return;
         }
