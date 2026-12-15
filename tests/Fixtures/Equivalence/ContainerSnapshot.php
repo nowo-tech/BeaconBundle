@@ -60,6 +60,22 @@ final class ContainerSnapshot
     ];
 
     /**
+     * Services and arguments that 1.28 adds for every configuration (`nowo_beacon.dsn_policy`: the policy, its
+     * once-per-process reporter handed to the client factory / resolver / remote-retry credentials, the checker of
+     * `nowo:beacon:test --check-only` and the HealthKit probe, registered here because the dev stub of the probe
+     * interface is installed).
+     */
+    public const ADDED_IN_1_28 = [
+        'services' => [
+            'Nowo\\BeaconBundle\\Dsn\\DsnPolicy',
+            'Nowo\\BeaconBundle\\Dsn\\DsnPolicyReporter',
+            'Nowo\\BeaconBundle\\Dsn\\DsnPolicyChecker',
+            'Nowo\\BeaconBundle\\Bridge\\HealthKit\\BeaconDsnProbe',
+        ],
+        'arguments' => ['$dsnPolicy'],
+    ];
+
+    /**
      * 1.27 registers beacon-php's state classes under their own ids (same tags) and keeps the former bundle ids as
      * deprecated wrapper services: the snapshot maps the core ids back to the 1.24.1 ids and leaves the wrappers out.
      */
@@ -81,7 +97,7 @@ final class ContainerSnapshot
 
         $services = [];
         foreach ($container->getDefinitions() as $id => $definition) {
-            if (in_array($id, self::ADDED_IN_1_25['services'], true) || in_array($id, self::RENAMED_IN_1_27, true) || $id === 'service_container') {
+            if (in_array($id, self::ADDED_IN_1_25['services'], true) || in_array($id, self::ADDED_IN_1_28['services'], true) || in_array($id, self::RENAMED_IN_1_27, true) || $id === 'service_container') {
                 continue;
             }
 
@@ -114,7 +130,7 @@ final class ContainerSnapshot
     {
         $arguments = [];
         foreach ($definition->getArguments() as $key => $value) {
-            if ($value === null && in_array($key, self::ADDED_IN_1_25['arguments'], true)) {
+            if (($value === null && in_array($key, self::ADDED_IN_1_25['arguments'], true)) || in_array($key, self::ADDED_IN_1_28['arguments'], true)) {
                 continue;
             }
 

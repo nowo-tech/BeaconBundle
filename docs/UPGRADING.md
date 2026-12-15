@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.28.0](#to-1280)
 - [To 1.27.2](#to-1272)
 - [To 1.27.1](#to-1271)
 - [To 1.27.0](#to-1270)
@@ -107,6 +108,57 @@
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
 
 ## Unreleased
+
+## To 1.28.0
+
+From **1.27.x**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
+
+No configuration change is required. Behaviour changes:
+
+- **A malformed `BEACON_DSN` no longer throws at runtime.** In 1.27.x the first build of the client threw
+  `InvalidBeaconDsnException`, which broke the exception, console and Messenger listeners and the Monolog handler. From
+  1.28.0 it gives a `NullBeaconClient` (nothing is sent) plus **one warning per process** on `error_log()` / stderr
+  (default `dsn_policy.on_invalid: warn`). The credentials provider mode does the same. If you relied on the exception,
+  use `on_invalid: fail` and gate the deploy with `nowo:beacon:test --check-only`.
+- An empty DSN stays silent by default (`on_missing: ignore`), as before.
+- `nowo:beacon:test --check-only` exits **0** for a missing or invalid DSN unless the policy for that case is `fail`
+  (in 1.27.x it exited 1). A deploy script that used it as a gate must set the policy to `fail`.
+- With `messenger.remote_retry.enabled`, `--check-only` also checks `BEACON_WORKER_KEY` under the same policy.
+
+Recommended setup (core-nowo):
+
+```yaml
+# config/packages/nowo_beacon.yaml
+nowo_beacon:
+    dsn: '%env(trim:string:default::BEACON_DSN)%'
+
+when@prod:
+    nowo_beacon:
+        dsn_policy:
+            on_missing: warn
+            on_invalid: fail
+
+when@dev:
+    nowo_beacon:
+        dsn_policy: { on_missing: ignore, on_invalid: ignore }
+
+when@test:
+    nowo_beacon:
+        dsn_policy: { on_missing: ignore, on_invalid: ignore }
+```
+
+and in the production deploy, after the cache warm-up:
+
+```bash
+php bin/console nowo:beacon:test --check-only --env=prod   # exits 1 when a policy says fail
+```
+
+If `nowo-tech/health-kit-bundle` is installed, the `beacon_dsn` probe joins the `ready` group: with `fail`, a missing
+or malformed value makes `/health/ready` answer 503 (the instance gets no traffic, the request itself never breaks).
 
 ## To 1.27.2
 

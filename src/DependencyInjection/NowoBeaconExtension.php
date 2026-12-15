@@ -11,6 +11,7 @@ use Nowo\Beacon\Breadcrumb\BreadcrumbBuffer;
 use Nowo\Beacon\Scope\Scope;
 use Nowo\Beacon\Span\SpanBuffer;
 use Nowo\Beacon\Trace\TraceIdProvider;
+use Nowo\BeaconBundle\Bridge\HealthKit\BeaconDsnProbe;
 use Nowo\BeaconBundle\Bridge\InstanceSettings\BeaconSettingsSection;
 use Nowo\BeaconBundle\Bridge\InstanceSettings\InstanceSettingsCredentialsListener;
 use Nowo\BeaconBundle\Bridge\InstanceSettings\InstanceSettingsCredentialsStore;
@@ -30,6 +31,9 @@ use Nowo\BeaconBundle\Context\UserContextProviderInterface;
 use Nowo\BeaconBundle\Controller\SelfTestController;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyChecker;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\IngestHttpClientFactory;
 use Nowo\BeaconBundle\Envelope\PendingTransportRegistry;
@@ -66,6 +70,7 @@ use Nowo\BeaconBundle\Scheduler\TaskDescriptionResolver;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTest;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailHandler;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailMessage;
+use Nowo\HealthKitBundle\Probe\HealthProbeInterface;
 use Nowo\InstanceSettingsBundle\Event\SettingsChangedEvent;
 use Nowo\InstanceSettingsBundle\Settings\InstanceSettingsInterface;
 use Psr\Clock\ClockInterface;
@@ -104,6 +109,9 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 {
     /** Service id of the InstanceSettings credentials store (`instance_settings_bridge: true`). */
     public const INSTANCE_SETTINGS_STORE = 'nowo_beacon.credentials_provider.instance_settings';
+
+    /** HealthKit probe tag (nowo-tech/health-kit-bundle 1.x). */
+    public const HEALTH_KIT_PROBE_TAG = 'nowo_health_kit.probe';
 
     /**
      * Prepends MonologBundle handler config when `monolog_handler.enabled` is true, and the Messenger trace middleware
@@ -191,6 +199,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         ]);
         $ingestPaths->setPublic(false);
         $container->setDefinition(IngestPathResolver::class, $ingestPaths);
+
+        $this->registerDsnPolicy($container, $config, $enabledFlag, $hasProvider);
 
         $this->registerConnectionTestCommand(
             $container,
@@ -286,6 +296,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$traceIdProvider'     => new Reference(TraceIdProvider::class),
             '$syncHttpClient'      => new Reference('nowo.beacon.ingest_http_client.sync'),
             '$ingestPaths'         => new Reference(IngestPathResolver::class),
+            '$dsnPolicy'           => new Reference(DsnPolicyReporter::class),
         ]);
         $factory->setAutowired(false);
         $factory->setPublic(false);
@@ -721,6 +732,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$rawDsn'       => $config['dsn'] ?? '',
             '$rawWorkerKey' => $workerKey,
             '$resolver'     => $hasProvider ? new Reference(BeaconCredentialsResolver::class) : null,
+            '$dsnPolicy'    => new Reference(DsnPolicyReporter::class),
         ]);
         $credentials->setPublic(false);
         $container->setDefinition(RemoteRetryCredentials::class, $credentials);
@@ -934,6 +946,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
                 static fn (mixed $origin): string => strtolower(rtrim(trim((string) $origin), '/')),
                 (array) ($config['credentials_allowed_origins'] ?? []),
             )),
+            '$dsnPolicy' => new Reference(DsnPolicyReporter::class),
         ]);
         // Expires the cache only; the TTL keeps it correct in workers whose kernel is never reset.
         $resolver->addTag('kernel.reset', ['method' => 'reset']);
@@ -961,6 +974,57 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         }
 
         return $providerId;
+    }
+
+    /**
+     * Registers `nowo_beacon.dsn_policy` (1.28.0): the policy, the once-per-process reporter (shared by the client
+     * factory, the credentials resolver and remote-retry credentials; never reset, see {@see DsnPolicyReporter}), the
+     * on-demand checker of `nowo:beacon:test --check-only` and, when nowo-tech/health-kit-bundle is installed, the
+     * `beacon_dsn` probe.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function registerDsnPolicy(ContainerBuilder $container, array $config, bool $enabled, bool $hasProvider): void
+    {
+        $settings = (array) ($config['dsn_policy'] ?? []);
+        $policy   = new Definition(DsnPolicy::class, [
+            '$onMissing' => (string) ($settings['on_missing'] ?? DsnPolicy::DEFAULT_ON_MISSING),
+            '$onInvalid' => (string) ($settings['on_invalid'] ?? DsnPolicy::DEFAULT_ON_INVALID),
+        ]);
+        $policy->setPublic(false);
+        $container->setDefinition(DsnPolicy::class, $policy);
+
+        $reporter = new Definition(DsnPolicyReporter::class, [
+            '$policy' => new Reference(DsnPolicy::class),
+        ]);
+        $reporter->setAutowired(false);
+        $reporter->setPublic(false);
+        $container->setDefinition(DsnPolicyReporter::class, $reporter);
+
+        $remote  = (array) ($config['messenger']['remote_retry'] ?? []);
+        $checker = new Definition(DsnPolicyChecker::class, [
+            '$policy'      => new Reference(DsnPolicy::class),
+            '$parser'      => new Reference(BeaconDsnParser::class),
+            '$enabled'     => $enabled,
+            '$dsn'         => $config['dsn'] ?? '',
+            '$remoteRetry' => (bool) ($remote['enabled'] ?? false) && interface_exists(MessageBusInterface::class),
+            '$workerKey'   => $remote['worker_key'] ?? '',
+            '$credentials' => $hasProvider ? new Reference(BeaconCredentialsResolver::class) : null,
+        ]);
+        $checker->setAutowired(false);
+        $checker->setPublic(false);
+        $container->setDefinition(DsnPolicyChecker::class, $checker);
+
+        if (interface_exists(HealthProbeInterface::class)) {
+            $probe = new Definition(BeaconDsnProbe::class, [
+                '$checker' => new Reference(DsnPolicyChecker::class),
+            ]);
+            $probe->setAutowired(false);
+            $probe->setAutoconfigured(false);
+            $probe->setPublic(false);
+            $probe->addTag(self::HEALTH_KIT_PROBE_TAG, ['name' => BeaconDsnProbe::NAME, 'groups' => ['ready'], 'critical' => true]);
+            $container->setDefinition(BeaconDsnProbe::class, $probe);
+        }
     }
 
     /**
@@ -1007,7 +1071,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $container->setDefinition(BeaconConnectionTester::class, $tester);
 
         $command = new Definition(TestConnectionCommand::class, [
-            '$tester' => new Reference(BeaconConnectionTester::class),
+            '$tester'    => new Reference(BeaconConnectionTester::class),
+            '$dsnPolicy' => new Reference(DsnPolicyChecker::class),
         ]);
         $command->setAutowired(false);
         $command->setPublic(false);

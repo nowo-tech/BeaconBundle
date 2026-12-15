@@ -18,6 +18,7 @@ use Nowo\BeaconBundle\Credentials\ResolvingEnvelopeTransport;
 use Nowo\BeaconBundle\Credentials\RotatingEnvelopeTransport;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\AsyncEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
@@ -45,6 +46,8 @@ final class BeaconClientFactory
 {
     private readonly IngestPathResolver $ingestPaths;
 
+    private readonly DsnPolicyReporter $dsnPolicy;
+
     public function __construct(
         private readonly BeaconDsnParser $parser,
         private readonly HttpClientInterface $httpClient,
@@ -60,8 +63,10 @@ final class BeaconClientFactory
         private readonly CoreTraceIdProvider|TraceIdProvider|null $traceIdProvider = null,
         private readonly ?HttpClientInterface $syncHttpClient = null,
         ?IngestPathResolver $ingestPaths = null,
+        ?DsnPolicyReporter $dsnPolicy = null,
     ) {
         $this->ingestPaths = $ingestPaths ?? new IngestPathResolver();
+        $this->dsnPolicy   = $dsnPolicy ?? new DsnPolicyReporter();
     }
 
     /**
@@ -88,6 +93,9 @@ final class BeaconClientFactory
 
     /**
      * Create a live client or {@see NullBeaconClient} after the DSN env value is resolved.
+     *
+     * Never throws (1.28.0): an empty or malformed DSN gives a {@see NullBeaconClient}, and `nowo_beacon.dsn_policy`
+     * decides whether that is reported ({@see DsnPolicyReporter}, once per process, the reason only).
      *
      * @param array{
      *     environment?: bool,
@@ -116,12 +124,18 @@ final class BeaconClientFactory
         mixed $beforeSend = null,
         string $transportMode = 'sync',
     ): BeaconClientInterface {
-        $dsn = trim((string) $dsn);
-        if (!$enabled || $dsn === '') {
+        if (!$enabled) {
             return new NullBeaconClient();
         }
 
-        $parsed  = $this->parser->parse($dsn);
+        $check = $this->dsnPolicy->policy()->dsnCheck($dsn, $this->parser);
+        if ($check->isProblem()) {
+            $this->dsnPolicy->report($check);
+
+            return new NullBeaconClient();
+        }
+
+        $parsed  = $this->parser->parse(trim((string) $dsn));
         $builder = $this->envelopeBuilder($environment, $release, $serverName, $send);
         // `sync` blocks the caller, so it uses the client whose Retry-After wait is bounded (REQ-RUNTIME-001);
         // `async` and `messenger` send in the background and keep honouring the full Retry-After.

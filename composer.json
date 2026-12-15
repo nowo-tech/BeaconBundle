@@ -75,7 +75,8 @@
     "autoload-dev": {
         "psr-4": {
             "Nowo\\BeaconBundle\\Tests\\": "tests/",
-            "Nowo\\InstanceSettingsBundle\\": "tests/Stubs/InstanceSettingsBundle/"
+            "Nowo\\InstanceSettingsBundle\\": "tests/Stubs/InstanceSettingsBundle/",
+            "Nowo\\HealthKitBundle\\": "tests/Stubs/HealthKitBundle/"
         }
     },
     "archive": {
@@ -152,6 +153,7 @@
         "symfony/messenger": "Required for register_messenger_listener and transport.mode=messenger.",
         "symfony/scheduler": "Optional: attach extra.scheduler on Messenger failures when envelopes carry ScheduledStamp (include_scheduler_context), and required by scheduler.check_ins (Scheduler check-ins).",
         "doctrine/dbal": "Required for instrumentation.doctrine SQL spans (DBAL middleware).",
-        "nowo-tech/instance-settings-bundle": "Keep the Beacon DSN and worker key in the database, encrypted, with rotation (nowo_beacon.instance_settings_bridge: true)"
+        "nowo-tech/instance-settings-bundle": "Keep the Beacon DSN and worker key in the database, encrypted, with rotation (nowo_beacon.instance_settings_bridge: true)",
+        "nowo-tech/health-kit-bundle": "Adds the beacon_dsn health probe (nowo_beacon.dsn_policy, 1.28+)"
     }
 }

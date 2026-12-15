@@ -44,6 +44,14 @@
 The bundle already includes several defensive defaults:
 
 - **Disabled by empty DSN**: if `dsn` is empty, the bundle injects `NullBeaconClient` and does not send anything.
+- **Malformed DSN or worker key never breaks a request (1.28+)**: a missing or malformed `BEACON_DSN` /
+  `BEACON_WORKER_KEY` at runtime gives a null client / no remote-command polling, in static and credentials-provider
+  modes alike. `nowo_beacon.dsn_policy` (`ignore` | `warn` | `fail`, env-only) decides whether that is reported: one line
+  per process on `error_log()` / stderr (never through Monolog, which would loop through the Beacon handler), naming the
+  value and the reason only. Parser reasons mask quoted fragments and fall back to a generic hint when they would still
+  contain part of the value, so the DSN, its secret and the worker key never reach logs, the `nowo:beacon:test` output
+  or the HealthKit `beacon_dsn` probe (whose data holds the states only). Use `fail` with `nowo:beacon:test --check-only`
+  in the deploy so a broken value blocks the release instead of silently turning monitoring off.
 - **Secret required**: incomplete DSNs (public key only) fail at parse time instead of sending unauthenticated envelopes that Beacon would reject with 401.
 - **Secret only in a header**: the DSN secret travels only in `X-Beacon-Auth` (key + secret). Since 1.21 the Envelope body carries no DSN (until 1.20 the envelope header held the full DSN as a second credential).
 - **Client-side scrubbing (1.21+)**: event and transaction payloads pass beacon-php's `PayloadScrubber` before `before_send` (sensitive keys in `extra` / `contexts` / `tags` / breadcrumb data, credential patterns and card numbers in strings, credential headers, cookies), on top of the bundle's message / exception / URL / frame-vars redaction.

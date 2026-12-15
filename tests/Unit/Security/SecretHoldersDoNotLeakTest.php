@@ -10,6 +10,8 @@ use Nowo\BeaconBundle\Client\BeaconClientFactory;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
 use Nowo\BeaconBundle\Connection\BeaconConnectionTester;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteRetryCredentials;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
@@ -132,8 +134,18 @@ final class SecretHoldersDoNotLeakTest extends TestCase
     {
         $invalid = 'https://pubFAKE:' . self::secret() . '@beacon.example.invalid/not-a-project';
 
+        // 1.28.0: the client factory never throws; the policy line carries the reason only.
+        $lines  = [];
+        $client = (new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient(), dsnPolicy: new DsnPolicyReporter(new DsnPolicy(DsnPolicy::FAIL, DsnPolicy::FAIL), static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        })))->create(true, $invalid, 'prod', null, 'h', true, 1.0);
+        self::assertInstanceOf(NullBeaconClient::class, $client);
+        self::assertCount(1, $lines);
+        self::assertStringNotContainsString(self::secret(), $lines[0]);
+        self::assertStringNotContainsString('pubFAKE', $lines[0]);
+
         try {
-            (new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient()))->create(true, $invalid, 'prod', null, 'h', true, 1.0);
+            (new BeaconDsnParser())->parse($invalid);
             self::fail('The DSN is invalid.');
         } catch (InvalidBeaconDsnException $e) {
             self::assertStringNotContainsString(self::secret(), $e->getMessage());
@@ -146,7 +158,7 @@ final class SecretHoldersDoNotLeakTest extends TestCase
                 ++$bundleFrames;
                 self::assertStringNotContainsString(self::secret(), print_r($frame['args'] ?? [], true), $frame['function']);
             }
-            self::assertGreaterThanOrEqual(2, $bundleFrames, 'parse() and create() frames are inspected');
+            self::assertGreaterThanOrEqual(1, $bundleFrames, 'the parse() frame is inspected');
         }
     }
 }

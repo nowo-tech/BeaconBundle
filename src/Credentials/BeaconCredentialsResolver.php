@@ -9,6 +9,9 @@ use DateTimeImmutable;
 use LogicException;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnCheck;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
@@ -98,6 +101,7 @@ final class BeaconCredentialsResolver
         private readonly ?ClockInterface $clock = null,
         private readonly LoggerInterface|Closure|null $logger = null,
         private readonly array $allowedOrigins = [],
+        private readonly ?DsnPolicyReporter $dsnPolicy = null,
     ) {
         $this->configDsn       = new SensitiveParameterValue(is_string($configDsn) ? trim($configDsn) : '');
         $this->configWorkerKey = new SensitiveParameterValue(is_string($configWorkerKey) ? trim($configWorkerKey) : '');
@@ -283,6 +287,12 @@ final class BeaconCredentialsResolver
         }
 
         $snapshot = $this->build($record, true);
+        if ($consults) {
+            // 1.28.0: nowo_beacon.dsn_policy, once the provider is consulted (before that the configuration alone may
+            // look empty while the provider has the DSN). The reporter writes once per process.
+            $this->dsnPolicy?->report($this->dsnPolicy->policy()->checkFor(DsnCheck::SUBJECT_DSN, $snapshot->dsnState(), $snapshot->dsnProblem()));
+        }
+
         // @igor-ignore - Process-wide credentials cache (configuration / provider values, no request data), expires by time.
         $this->current = $snapshot;
         // @igor-ignore - Cache expiry timestamp, no request data.
@@ -297,14 +307,14 @@ final class BeaconCredentialsResolver
     private function build(?BeaconCredentials $record, bool $track): ResolvedBeaconCredentials
     {
         // @igor-ignore - Fixed set of warning codes, no request data.
-        $this->warnedNow                         = [];
-        [$dsn, $dsnRaw, $dsnProblem, $dsnSource] = $this->resolveDsn($record?->dsn());
-        [$key, $keyRaw, $keyProblem, $keySource] = $this->resolveWorkerKey($record?->workerKey());
+        $this->warnedNow                                    = [];
+        [$dsn, $dsnRaw, $dsnProblem, $dsnSource, $dsnState] = $this->resolveDsn($record?->dsn());
+        [$key, $keyRaw, $keyProblem, $keySource, $keyState] = $this->resolveWorkerKey($record?->workerKey());
 
         // Audit NS-M1: the configured worker key never follows a provider DSN to another origin.
         if ($keySource === ResolvedBeaconCredentials::SOURCE_CONFIG && !$this->configuredSecretsMayGoTo($dsn, $dsnSource)) {
             $this->warnOnce('config_worker_key_other_origin', 'The configured Beacon worker key is not used with the DSN of the credentials provider, which targets another origin than nowo_beacon.dsn: remote Messenger commands are off until the provider also stores the worker key.');
-            [$key, $keyRaw, $keyProblem, $keySource] = [null, null, 'The configured worker key is not sent to the DSN of the credentials provider (another origin than nowo_beacon.dsn): store the worker key with the DSN.', ResolvedBeaconCredentials::SOURCE_NONE];
+            [$key, $keyRaw, $keyProblem, $keySource, $keyState] = [null, null, 'The configured worker key is not sent to the DSN of the credentials provider (another origin than nowo_beacon.dsn): store the worker key with the DSN.', ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::INVALID];
         }
 
         $previousDsn       = $this->previousDsnOf($record, $dsn);
@@ -321,62 +331,72 @@ final class BeaconCredentialsResolver
 
         $generation = $track ? $this->track($effective) : $this->generation;
 
-        return new ResolvedBeaconCredentials($generation, $effective, $dsn, $dsnProblem, $dsnSource, $key, $keyProblem, $keySource, $previousDsn, $previousWorkerKey);
+        return new ResolvedBeaconCredentials($generation, $effective, $dsn, $dsnProblem, $dsnSource, $key, $keyProblem, $keySource, $previousDsn, $previousWorkerKey, $dsnState, $keyState);
     }
 
     /**
-     * @return array{0: ?BeaconDsn, 1: ?string, 2: ?string, 3: string}
+     * @return array{0: ?BeaconDsn, 1: ?string, 2: ?string, 3: string, 4: string} value, raw, problem, source, state
      */
     private function resolveDsn(#[SensitiveParameter] ?string $fromProvider): array
     {
+        $refused = null;
         if ($fromProvider !== null) {
             try {
                 $parsed = $this->parser->parse($fromProvider);
                 if ($this->isOriginAllowed($parsed->getOrigin())) {
-                    return [$parsed, $fromProvider, null, ResolvedBeaconCredentials::SOURCE_PROVIDER];
+                    return [$parsed, $fromProvider, null, ResolvedBeaconCredentials::SOURCE_PROVIDER, DsnCheck::OK];
                 }
 
+                $refused = 'The Beacon DSN of the credentials provider targets an origin that is not in nowo_beacon.credentials_allowed_origins.';
                 $this->warnOnce('provider_dsn_origin_not_allowed', 'The Beacon DSN of the credentials provider targets {origin}, which is not in nowo_beacon.credentials_allowed_origins; using the configured DSN.', ['origin' => $parsed->getOrigin()]);
             } catch (InvalidBeaconDsnException $e) {
-                $this->warnOnce('provider_dsn_invalid', 'The Beacon DSN of the credentials provider is invalid ({reason}); using the configured DSN.', ['reason' => $e->getMessage()]);
+                $reason  = DsnPolicy::safeReason($e->getMessage(), $fromProvider);
+                $refused = 'Invalid Beacon DSN from the credentials provider: ' . $reason;
+                $this->warnOnce('provider_dsn_invalid', 'The Beacon DSN of the credentials provider is invalid ({reason}); using the configured DSN.', ['reason' => $reason]);
             }
         }
 
         $configured = (string) $this->configDsn->getValue();
         if ($configured === '') {
-            return [null, null, 'No Beacon DSN: nowo_beacon.dsn (BEACON_DSN) is empty and the credentials provider has none.', ResolvedBeaconCredentials::SOURCE_NONE];
+            return $refused !== null
+                ? [null, null, $refused, ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::INVALID]
+                : [null, null, 'No Beacon DSN: nowo_beacon.dsn (BEACON_DSN) is empty and the credentials provider has none.', ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::MISSING];
         }
 
         try {
-            return [$this->parser->parse($configured), $configured, null, ResolvedBeaconCredentials::SOURCE_CONFIG];
+            return [$this->parser->parse($configured), $configured, null, ResolvedBeaconCredentials::SOURCE_CONFIG, DsnCheck::OK];
         } catch (InvalidBeaconDsnException $e) {
-            return [null, null, 'Invalid Beacon DSN: ' . $e->getMessage(), ResolvedBeaconCredentials::SOURCE_NONE];
+            return [null, null, 'Invalid Beacon DSN: ' . DsnPolicy::safeReason($e->getMessage(), $configured), ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::INVALID];
         }
     }
 
     /**
-     * @return array{0: ?WorkerKey, 1: ?string, 2: ?string, 3: string}
+     * @return array{0: ?WorkerKey, 1: ?string, 2: ?string, 3: string, 4: string} value, raw, problem, source, state
      */
     private function resolveWorkerKey(#[SensitiveParameter] ?string $fromProvider): array
     {
+        $refused = false;
         if ($fromProvider !== null) {
             if (WorkerKey::isValid($fromProvider)) {
-                return [new WorkerKey($fromProvider), $fromProvider, null, ResolvedBeaconCredentials::SOURCE_PROVIDER];
+                return [new WorkerKey($fromProvider), $fromProvider, null, ResolvedBeaconCredentials::SOURCE_PROVIDER, DsnCheck::OK];
             }
 
+            $refused = true;
             $this->warnOnce('provider_worker_key_invalid', 'The Beacon worker key of the credentials provider is not a "bwk_…" key; using the configured worker key.');
         }
 
         $configured = (string) $this->configWorkerKey->getValue();
         if ($configured === '') {
-            return [null, null, 'nowo_beacon.messenger.remote_retry.worker_key is empty (set BEACON_WORKER_KEY) and the credentials provider has none.', ResolvedBeaconCredentials::SOURCE_NONE];
+            return $refused
+                ? [null, null, 'Invalid Beacon worker key from the credentials provider: ' . DsnCheck::INVALID_WORKER_KEY_REASON . '.', ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::INVALID]
+                : [null, null, 'nowo_beacon.messenger.remote_retry.worker_key is empty (set BEACON_WORKER_KEY) and the credentials provider has none.', ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::MISSING];
         }
 
         if (!WorkerKey::isValid($configured)) {
-            return [null, null, 'Invalid Beacon worker key: expected "bwk_" followed by base64url characters.', ResolvedBeaconCredentials::SOURCE_NONE];
+            return [null, null, 'Invalid Beacon worker key: ' . DsnCheck::INVALID_WORKER_KEY_REASON . '.', ResolvedBeaconCredentials::SOURCE_NONE, DsnCheck::INVALID];
         }
 
-        return [new WorkerKey($configured), $configured, null, ResolvedBeaconCredentials::SOURCE_CONFIG];
+        return [new WorkerKey($configured), $configured, null, ResolvedBeaconCredentials::SOURCE_CONFIG, DsnCheck::OK];
     }
 
     /**

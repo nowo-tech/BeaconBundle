@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use LogicException;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
+use Nowo\BeaconBundle\Dsn\DsnCheck;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
 
 /**
@@ -42,6 +43,8 @@ final class ResolvedBeaconCredentials
         public readonly string $workerKeySource,
         private readonly ?BeaconDsn $previousDsn = null,
         private readonly ?WorkerKey $previousWorkerKey = null,
+        private readonly ?string $dsnState = null,
+        private readonly ?string $workerKeyState = null,
     ) {
     }
 
@@ -64,6 +67,23 @@ final class ResolvedBeaconCredentials
     /**
      * Current worker key, or null (see {@see workerKeyProblem()}).
      */
+    /**
+     * 1.28.0: {@see DsnCheck::OK}, {@see DsnCheck::MISSING} (no value anywhere) or {@see DsnCheck::INVALID} (a value
+     * was set but refused), for `nowo_beacon.dsn_policy`.
+     */
+    public function dsnState(): string
+    {
+        return $this->dsnState ?? ($this->dsn instanceof BeaconDsn ? DsnCheck::OK : DsnCheck::MISSING);
+    }
+
+    /**
+     * 1.28.0: same as {@see dsnState()} for the worker key.
+     */
+    public function workerKeyState(): string
+    {
+        return $this->workerKeyState ?? ($this->workerKey instanceof WorkerKey ? DsnCheck::OK : DsnCheck::MISSING);
+    }
+
     public function workerKey(): ?WorkerKey
     {
         return $this->workerKey;
