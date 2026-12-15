@@ -598,7 +598,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $container->setDefinition(HttpMetricsListener::class, $http);
 
             $warmer = new Definition(RouteTemplateWarmer::class, [
-                '$router' => new Reference('router'),
+                '$router' => new Reference('router', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                 '$file'   => '%kernel.cache_dir%/' . RouteTemplateWarmer::FILE,
             ]);
             $warmer->addTag('kernel.cache_warmer');

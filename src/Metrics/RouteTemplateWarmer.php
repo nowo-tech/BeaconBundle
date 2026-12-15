@@ -18,7 +18,7 @@ use function unlink;
 use function var_export;
 
 /**
- * Dumps `route name => path template` at cache warm-up, so {@see HttpMetricsListener} never loads the route
+ * Dumps (with a router; otherwise nothing) `route name => path template` at cache warm-up, so {@see HttpMetricsListener} never loads the route
  * collection at runtime (loading it parses every route file and reflects every attribute controller, which a classic
  * PHP process would pay after every routed request).
  */
@@ -27,7 +27,7 @@ final class RouteTemplateWarmer implements CacheWarmerInterface
     public const FILE = 'nowo_beacon_route_templates.php';
 
     public function __construct(
-        private readonly RouterInterface $router,
+        private readonly ?RouterInterface $router,
         private readonly string $file,
     ) {
     }
@@ -47,6 +47,11 @@ final class RouteTemplateWarmer implements CacheWarmerInterface
      */
     public function warmUp(string $cacheDir, ?string $buildDir = null): array
     {
+        if (!$this->router instanceof RouterInterface) {
+            // No router in this host: nothing to dump, the listener labels routes with their name.
+            return [];
+        }
+
         $map = [];
         foreach ($this->router->getRouteCollection() as $name => $route) {
             $map[$name] = $route->getPath();

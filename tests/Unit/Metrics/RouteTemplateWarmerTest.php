@@ -68,6 +68,14 @@ final class RouteTemplateWarmerTest extends TestCase
         self::assertSame([$file], $warmer->warmUp($this->dir), 'warming twice replaces the file');
     }
 
+    public function testWithoutARouterNothingIsWritten(): void
+    {
+        $file = $this->dir . '/sub/routes.php';
+
+        self::assertSame([], (new RouteTemplateWarmer(null, $file))->warmUp($this->dir));
+        self::assertFileDoesNotExist($file);
+    }
+
     public function testAnUnwritableTargetIsSkippedWithoutThrowing(): void
     {
         mkdir($this->dir);

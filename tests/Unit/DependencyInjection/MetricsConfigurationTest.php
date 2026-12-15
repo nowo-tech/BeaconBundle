@@ -18,10 +18,12 @@ use Nowo\BeaconBundle\Metrics\QueryCounter;
 use Nowo\BeaconBundle\Metrics\RouteTemplateWarmer;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Throwable;
 
 #[CoversClass(Configuration::class)]
 #[CoversClass(NowoBeaconExtension::class)]
@@ -124,6 +126,34 @@ final class MetricsConfigurationTest extends TestCase
         $source = $container->getDefinition(MetricsDsnSource::class);
         self::assertInstanceOf(Reference::class, $source->getArgument('$resolver'));
         self::assertTrue($container->hasDefinition(MetricsExporter::class));
+    }
+
+    public function testMetricsCompileInAHostWithoutRouterAndWithoutCacheApp(): void
+    {
+        $container = $this->load(['enabled' => true]);
+        // The services every host has; deliberately no `router` and no `cache.app`.
+        foreach (['http_client', 'request_stack', 'event_dispatcher'] as $id) {
+            $container->register($id, stdClass::class);
+        }
+
+        $warmer = $container->getDefinition(RouteTemplateWarmer::class)->getArgument('$router');
+        $cache  = $container->getDefinition(MetricsExporter::class)->getArgument('$backoffCache');
+        self::assertSame(ContainerBuilder::NULL_ON_INVALID_REFERENCE, $warmer->getInvalidBehavior());
+        self::assertSame(ContainerBuilder::NULL_ON_INVALID_REFERENCE, $cache->getInvalidBehavior());
+
+        foreach ([RouteTemplateWarmer::class, MetricsExporter::class] as $id) {
+            $container->getDefinition($id)->setPublic(true);
+        }
+
+        try {
+            $container->compile(true);
+        } catch (Throwable $exception) {
+            // Only references of the other, unrelated bundle services may be missing in this bare container.
+            self::assertStringNotContainsString('"router"', $exception->getMessage());
+            self::assertStringNotContainsString('"cache.app"', $exception->getMessage());
+        }
+
+        $this->addToAssertionCount(1);
     }
 
     public function testInvalidAttributeKeysAndBoundsAreRefused(): void
