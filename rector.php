@@ -46,6 +46,10 @@ return RectorConfig::configure()
             __DIR__ . '/src/EventListener/BeaconWorkerMemoryListener.php',
             __DIR__ . '/src/Messenger/FailureTransport/FailureTransportRecorder.php',
             __DIR__ . '/src/Messenger/RemoteRetry/RemoteCommandPoller.php',
+            // 1.29: explicit kernel.event_subscriber tags in the extension (definitions are not autoconfigured).
+            __DIR__ . '/src/Metrics/HttpMetricsListener.php',
+            __DIR__ . '/src/Metrics/MessengerMetricsListener.php',
+            __DIR__ . '/src/Metrics/MetricsFlushListener.php',
         ],
         // The anonymous controller in this test needs a real (empty) show() method: the snapshot resolves
         // the callable's method name, so removing it would change what the test asserts.

@@ -1,0 +1,119 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\BeaconBundle\Metrics;
+
+use Closure;
+use Symfony\Component\Console\Event\ConsoleTerminateEvent;
+use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpKernel\KernelEvents;
+use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Symfony\Component\Messenger\Event\WorkerStoppedEvent;
+
+use function register_shutdown_function;
+use function str_starts_with;
+
+/**
+ * Decides when the {@see MetricsExporter} runs.
+ *
+ * - Classic process (one request or command per process): at every terminate, after the response is sent.
+ * - Persistent process (FrankenPHP worker, `messenger:consume`): when `flush_interval` has passed, checked after each
+ *   request / Messenger loop turn, and once more when the worker stops or the process shuts down.
+ *
+ * It holds no request data; the exporter reads the status of async POSTs right after starting them (still after the
+ * response, so the user never waits for it).
+ */
+final class MetricsFlushListener implements EventSubscriberInterface
+{
+    /** @var Closure(): bool */
+    private readonly Closure $persistent;
+
+    /**
+     * @param (Closure(): bool)|null $persistent whether the PHP process serves many requests; injectable for tests
+     * @param (Closure(callable): void)|null $registerShutdown injectable for tests
+     */
+    public function __construct(
+        private readonly MetricsExporter $exporter,
+        string $process = 'auto',
+        ?Closure $persistent = null,
+        private readonly ?Closure $registerShutdown = null,
+    ) {
+        $this->persistent = match ($process) {
+            'persistent' => static fn (): bool => true,
+            'classic'    => static fn (): bool => false,
+            default      => $persistent ?? static fn (): bool => isset($_SERVER['FRANKENPHP_WORKER']),
+        };
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public static function getSubscribedEvents(): array
+    {
+        return [
+            KernelEvents::TERMINATE => ['onKernelTerminate', -2100],
+            // ConsoleEvents::TERMINATE, spelled out so the listener loads without symfony/console.
+            'console.terminate'       => ['onConsoleTerminate', -2100],
+            WorkerRunningEvent::class => ['onWorkerRunning', -2100],
+            WorkerStoppedEvent::class => ['onWorkerStopped', -2100],
+        ];
+    }
+
+    public function onKernelTerminate(): void
+    {
+        if (($this->persistent)()) {
+            $this->armShutdown();
+            $this->flushed($this->exporter->flushIfDue());
+
+            return;
+        }
+        $this->exporter->flush();
+        $this->exporter->complete();
+    }
+
+    public function onConsoleTerminate(ConsoleTerminateEvent $event): void
+    {
+        $name = $event->getCommand()?->getName() ?? '';
+        if (str_starts_with($name, 'messenger:consume')) {
+            // Long-running: the worker events and the shutdown hook export.
+            $this->armShutdown();
+            $this->flushed($this->exporter->flushIfDue());
+
+            return;
+        }
+
+        $this->exporter->flush();
+        $this->exporter->complete();
+    }
+
+    public function onWorkerRunning(): void
+    {
+        $this->armShutdown();
+        $this->flushed($this->exporter->flushIfDue());
+    }
+
+    public function onWorkerStopped(): void
+    {
+        $this->exporter->flush();
+        $this->exporter->complete();
+    }
+
+    private function flushed(bool $flushed): void
+    {
+        if ($flushed) {
+            $this->exporter->complete();
+        }
+    }
+
+    private function armShutdown(): void
+    {
+        if (!$this->exporter->armShutdown()) {
+            return;
+        }
+
+        // @igor-ignore - One shutdown hook per persistent process (armed once), it flushes the bounded aggregate.
+        $register = $this->registerShutdown ?? register_shutdown_function(...);
+        $register($this->exporter->shutdown(...));
+    }
+}

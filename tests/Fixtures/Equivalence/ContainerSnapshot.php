@@ -76,6 +76,13 @@ final class ContainerSnapshot
     ];
 
     /**
+     * 1.29 registers the metrics facade for every configuration (a no-op unless `nowo_beacon.metrics.enabled`).
+     */
+    public const ADDED_IN_1_29 = [
+        'services' => ['Nowo\\BeaconBundle\\Metrics\\BeaconMetrics'],
+    ];
+
+    /**
      * 1.28 declares `nowo.beacon.sync_transport` as EnvelopeTransportInterface (audit ZKH-I2: its factories return an
      * EnvelopeTransport, a ResolvingEnvelopeTransport or a NullEnvelopeTransport); the snapshot maps it back.
      */
@@ -105,7 +112,7 @@ final class ContainerSnapshot
 
         $services = [];
         foreach ($container->getDefinitions() as $id => $definition) {
-            if (in_array($id, self::ADDED_IN_1_25['services'], true) || in_array($id, self::ADDED_IN_1_28['services'], true) || in_array($id, self::RENAMED_IN_1_27, true) || $id === 'service_container') {
+            if (in_array($id, self::ADDED_IN_1_25['services'], true) || in_array($id, self::ADDED_IN_1_28['services'], true) || in_array($id, self::ADDED_IN_1_29['services'], true) || in_array($id, self::RENAMED_IN_1_27, true) || $id === 'service_container') {
                 continue;
             }
 

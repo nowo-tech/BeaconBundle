@@ -17,6 +17,7 @@ use function rawurlencode;
  * | Endpoint | Versioned (canonical, Beacon ≥ 1.147) | Legacy (every Beacon) |
  * | --- | --- | --- |
  * | Envelope | `/api/ingest/v1/{projectId}/envelope/` | `/api/{projectId}/envelope/` |
+ * | OTLP/HTTP metrics (1.29) | `/api/ingest/v1/{projectId}/otlp/v1/metrics` | `/api/{projectId}/otlp/v1/metrics` |
  * | Remote commands | `/api/ingest/v1/{projectId}/messenger/commands/…` | `/api/{projectId}/messenger/commands/…` |
  *
  * The URLs never carry credentials.
@@ -36,6 +37,16 @@ final class IngestPaths
     public static function envelopeUrl(BeaconDsn|Dsn $dsn, bool $versioned): string
     {
         return self::projectUrl($dsn, $versioned) . '/envelope/';
+    }
+
+    /**
+     * OTLP/HTTP URL of one signal (1.29.0, only `metrics` is sent by this bundle): `…/otlp/v1/{signal}`.
+     *
+     * @param 'logs'|'metrics'|'traces' $signal
+     */
+    public static function otlpUrl(BeaconDsn|Dsn $dsn, string $signal, bool $versioned): string
+    {
+        return self::projectUrl($dsn, $versioned) . '/otlp/v1/' . $signal;
     }
 
     /**
