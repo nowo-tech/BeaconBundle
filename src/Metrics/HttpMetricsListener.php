@@ -11,11 +11,12 @@ use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
+use Throwable;
 
 use function in_array;
 use function intdiv;
 use function is_array;
-use function is_file;
+use function is_readable;
 use function is_string;
 use function microtime;
 
@@ -134,13 +135,34 @@ final class HttpMetricsListener implements EventSubscriberInterface, ResetInterf
     private function template(string $name): string
     {
         if ($this->templates === null) {
-            $map = $this->routeMapFile !== null && is_file($this->routeMapFile) ? include $this->routeMapFile : [];
+            $map = $this->readMap();
             // @igor-ignore - Read once per process from the warmed cache file (route name => template), no request data.
-            $this->templates = is_array($map) ? $map : [];
+            $this->templates = $map;
         }
 
         $template = $this->templates[$name] ?? null;
 
         return is_string($template) ? $template : $name;
+    }
+
+    /**
+     * The warmed map, or an empty one when the file is missing, unreadable (warmed by another user) or broken (a
+     * truncated write): a metric label must never turn into an error in terminate.
+     *
+     * @return array<mixed>
+     */
+    private function readMap(): array
+    {
+        if ($this->routeMapFile === null || !is_readable($this->routeMapFile)) {
+            return [];
+        }
+
+        try {
+            $map = include $this->routeMapFile;
+        } catch (Throwable) {
+            return [];
+        }
+
+        return is_array($map) ? $map : [];
     }
 }

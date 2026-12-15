@@ -48,6 +48,7 @@ use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
 
 use function bin2hex;
+use function chmod;
 use function file_put_contents;
 use function random_bytes;
 use function sys_get_temp_dir;
@@ -162,6 +163,25 @@ final class MetricsListenersTest extends TestCase
 
         $routes = array_map(static fn (MetricPoint $p): string => $p->attributes['http.route'], $aggregator->drain()->points);
         self::assertSame(['missing', 'no_file', 'broken'], $routes);
+    }
+
+    public function testAnUnreadableOrTruncatedMapFallsBackToTheRouteNameWithoutAnError(): void
+    {
+        $aggregator = new MetricAggregator();
+        $unreadable = sys_get_temp_dir() . '/beacon-listener-unreadable-' . bin2hex(random_bytes(4)) . '.php';
+        $truncated  = sys_get_temp_dir() . '/beacon-listener-truncated-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($unreadable, "<?php\n\nreturn ['user_show' => '/users/{id}'];\n");
+        chmod($unreadable, 0o000);
+        file_put_contents($truncated, "<?php\n\nreturn ['user_show' => '/us");
+
+        $this->request('/a', 'user_show', 'GET', 200, new HttpMetricsListener($aggregator, $unreadable));
+        $this->request('/b', 'user_show', 'GET', 200, new HttpMetricsListener($aggregator, $truncated));
+        chmod($unreadable, 0o600);
+        unlink($unreadable);
+        unlink($truncated);
+
+        $routes = array_map(static fn (MetricPoint $p): string => $p->attributes['http.route'], $aggregator->drain()->points);
+        self::assertSame(['user_show'], $routes, 'both read as "no map": the route name');
     }
 
     public function testTheMapIsReadOnceAndTheRouteCollectionIsNeverLoadedAtRuntime(): void

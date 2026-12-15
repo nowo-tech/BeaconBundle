@@ -585,10 +585,12 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $container->setDefinition(DoctrineQueryCountMiddleware::class, $middleware);
         }
 
+        // Read-only build directory when the kernel has one (Symfony 6.4+), the cache directory otherwise.
+        $routeMapFile = ($container->hasParameter('kernel.build_dir') ? '%kernel.build_dir%/' : '%kernel.cache_dir%/') . RouteTemplateWarmer::FILE;
         if ((bool) $instruments['http_server']) {
             $http = new Definition(HttpMetricsListener::class, [
                 '$aggregator'   => new Reference(MetricAggregator::class),
-                '$routeMapFile' => '%kernel.cache_dir%/' . RouteTemplateWarmer::FILE,
+                '$routeMapFile' => $routeMapFile,
                 '$queries'      => $queries instanceof Definition ? new Reference(QueryCounter::class) : null,
                 '$ignorePaths'  => $config['ignore_paths'],
             ]);
@@ -599,7 +601,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
             $warmer = new Definition(RouteTemplateWarmer::class, [
                 '$router' => new Reference('router', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                '$file'   => '%kernel.cache_dir%/' . RouteTemplateWarmer::FILE,
+                '$file'   => $routeMapFile,
             ]);
             $warmer->addTag('kernel.cache_warmer');
             $warmer->setPublic(false);

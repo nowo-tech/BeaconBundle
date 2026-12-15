@@ -20,6 +20,7 @@ use function array_chunk;
 use function array_slice;
 use function array_unshift;
 use function count;
+use function hash;
 use function memory_get_peak_usage;
 use function microtime;
 use function strpos;
@@ -59,6 +60,8 @@ final class MetricsExporter
     private bool $shutdownArmed = false;
 
     private float $backoffUntil = 0.0;
+
+    private string $backoffKey = self::BACKOFF_KEY;
 
     private readonly HttpClientInterface $httpClient;
 
@@ -135,6 +138,9 @@ final class MetricsExporter
                 return;
             }
 
+            // Per Beacon target (host + project id, never a key), so one host's outage never pauses another's.
+            // @igor-ignore - Process-level back-off key, derived from the configured target.
+            $this->backoffKey = self::BACKOFF_KEY . '_' . substr(hash('sha256', $dsn->getHost() . '/' . $dsn->getProjectId()), 0, 16);
             if ($this->backedOff()) {
                 return;
             }
@@ -289,7 +295,7 @@ final class MetricsExporter
         }
 
         try {
-            return $this->backoffCache?->hasItem(self::BACKOFF_KEY) === true;
+            return $this->backoffCache?->hasItem($this->backoffKey) === true;
         } catch (Throwable) {
             return false;
         }
@@ -304,7 +310,7 @@ final class MetricsExporter
         }
 
         try {
-            $this->backoffCache->save($this->backoffCache->getItem(self::BACKOFF_KEY)->set(true)->expiresAfter($this->flushInterval));
+            $this->backoffCache->save($this->backoffCache->getItem($this->backoffKey)->set(true)->expiresAfter($this->flushInterval));
         } catch (Throwable) {
             // The in-memory deadline still applies.
         }

@@ -8,6 +8,7 @@ use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommand;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
+use Nowo\BeaconBundle\Support\SensitiveValueRedactor;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
@@ -646,8 +647,8 @@ final class Configuration implements ConfigurationInterface
                                     ->thenInvalid('Each nowo_beacon.metrics.attributes entry must match [a-z][a-z0-9_.]{0,63}.')
                                 ->end()
                                 ->validate()
-                                    ->ifTrue(static fn (string $v): bool => preg_match('/token|passw|secret|authorization|cookie|dsn|credential|api[_.]?key/i', $v) === 1)
-                                    ->thenInvalid('A nowo_beacon.metrics.attributes key must not look sensitive (token, password, secret, authorization, cookie, dsn, credential, api key).')
+                                    ->ifTrue(static fn (string $v): bool => SensitiveValueRedactor::isSensitiveKey($v))
+                                    ->thenInvalid('A nowo_beacon.metrics.attributes key must not look sensitive (the same keys Beacon redacts elsewhere: token, password, secret, authorization, cookie, dsn, …).')
                                 ->end()
                             ->end()
                             ->defaultValue([])

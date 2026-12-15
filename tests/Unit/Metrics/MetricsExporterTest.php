@@ -161,6 +161,21 @@ final class MetricsExporterTest extends TestCase
         self::assertCount(2, $this->requests, 'after the interval exports resume');
     }
 
+    public function testThePauseIsPerBeaconTarget(): void
+    {
+        $cache = new ArrayAdapter();
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([503], false, false, self::DSN, 'auto', $cache)->flush();
+
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([], false, false, 'https://pubkey:secretkey@other.example.test/9', 'auto', $cache)->flush();
+
+        self::assertCount(2, $this->requests, 'another host or project is not paused');
+        foreach ($cache->getValues() as $key => $value) {
+            self::assertStringNotContainsString('secretkey', (string) $key);
+        }
+    }
+
     public function testAPersistentProcessPausesInMemoryEvenWithoutACache(): void
     {
         $exporter = $this->exporter([503]);

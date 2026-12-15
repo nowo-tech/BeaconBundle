@@ -13,6 +13,7 @@ use Symfony\Component\Routing\RouterInterface;
 
 use function bin2hex;
 use function file_put_contents;
+use function fileperms;
 use function is_dir;
 use function is_file;
 use function mkdir;
@@ -66,6 +67,7 @@ final class RouteTemplateWarmerTest extends TestCase
         self::assertSame([$file], $warmer->warmUp($this->dir));
         self::assertSame(['user_show' => '/users/{id}', 'home' => '/'], include $file);
         self::assertSame([$file], $warmer->warmUp($this->dir), 'warming twice replaces the file');
+        self::assertNotSame(0, fileperms($file) & 0o044, 'readable by the web user, not tempnam\'s 0600');
     }
 
     public function testWithoutARouterNothingIsWritten(): void

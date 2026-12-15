@@ -115,7 +115,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `flush_interval` (in memory, or a `cache.app` item in classic processes); a window with nothing measured is not
     exported just for the memory gauge; Messenger classes are labelled with `get_debug_type()`; a fifth of `max_series`
     is reserved for application metrics; allowlist keys that look sensitive are refused; the protobuf varint encoder
-    refuses negative values.
+    refuses negative values. The warmed route map is written world-readable (a reader that cannot read or parse it
+    falls back to route names), lives in the build directory when the kernel has one, exports bypass a retrying
+    `http_client`, the back-off key is per Beacon target, and the allowlist check reuses Beacon's sensitive-key test.
 - `IngestPaths::otlpUrl()` (OTLP/HTTP URL of a signal).
 
 ## [1.28.0] - 2026-12-15

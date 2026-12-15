@@ -48,7 +48,7 @@ final class MetricsExporterIntegrationTest extends TestCase
         self::assertSame('https://beacon.example.invalid/api/ingest/v1/7/otlp/v1/metrics', $url);
         self::assertTrue(str_contains((string) $body, 'orders.created'));
         self::assertTrue(str_contains((string) $body, 'http.server.request.duration'));
-        self::assertFileExists($kernel->getCacheDir() . '/nowo_beacon_route_templates.php', 'written by the cache warmer');
+        self::assertFileExists($kernel->getBuildDir() . '/nowo_beacon_route_templates.php', 'written by the cache warmer, in the build directory');
         self::assertTrue(str_contains((string) $body, '/users/{id}'), 'the route template is the label');
         self::assertFalse(str_contains((string) $body, '/users/42'), 'the raw path is never a label');
         self::assertFalse(str_contains((string) $body, 'token=abc'));

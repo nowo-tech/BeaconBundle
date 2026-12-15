@@ -4,17 +4,12 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Metrics;
 
+use Symfony\Component\Filesystem\Exception\IOException;
+use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpKernel\CacheWarmer\CacheWarmerInterface;
 use Symfony\Component\Routing\RouterInterface;
 
-use function dirname;
-use function file_put_contents;
-use function is_dir;
-use function mkdir;
-use function rename;
 use function sprintf;
-use function tempnam;
-use function unlink;
 use function var_export;
 
 /**
@@ -57,17 +52,11 @@ final class RouteTemplateWarmer implements CacheWarmerInterface
             $map[$name] = $route->getPath();
         }
 
-        $directory = dirname($this->file);
-        if (!is_dir($directory) && !@mkdir($directory, 0o775, true) && !is_dir($directory)) {
-            return [];
-        }
-
-        $temporary = tempnam($directory, 'beacon-routes');
-        if ($temporary === false || file_put_contents($temporary, sprintf("<?php\n\nreturn %s;\n", var_export($map, true))) === false || !@rename($temporary, $this->file)) {
-            if ($temporary !== false) {
-                @unlink($temporary);
-            }
-
+        try {
+            // dumpFile() writes a temporary file, applies 0666 & ~umask (tempnam's 0600 would make the file
+            // unreadable for a web user when warm-up runs as another one) and renames it atomically.
+            (new Filesystem())->dumpFile($this->file, sprintf("<?php\n\nreturn %s;\n", var_export($map, true)));
+        } catch (IOException) {
             return [];
         }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Unit\DependencyInjection;
 
+use Nowo\BeaconBundle\DependencyInjection\Compiler\MetricsHttpClientPass;
 use Nowo\BeaconBundle\DependencyInjection\Configuration;
 use Nowo\BeaconBundle\DependencyInjection\NowoBeaconExtension;
 use Nowo\BeaconBundle\Metrics\BeaconMetrics;
@@ -27,6 +28,7 @@ use Throwable;
 
 #[CoversClass(Configuration::class)]
 #[CoversClass(NowoBeaconExtension::class)]
+#[CoversClass(MetricsHttpClientPass::class)]
 final class MetricsConfigurationTest extends TestCase
 {
     private const DSN = 'https://pk:sk@beacon.example.test/42';
@@ -81,7 +83,7 @@ final class MetricsConfigurationTest extends TestCase
         self::assertEquals(new Reference('http_client'), $exporter->getArgument('$httpClient'), 'a client without retries');
         self::assertSame(1.5, $exporter->getArgument('$timeout'));
         self::assertTrue($container->getDefinition(RouteTemplateWarmer::class)->hasTag('kernel.cache_warmer'));
-        self::assertSame('%kernel.cache_dir%/' . RouteTemplateWarmer::FILE, $container->getDefinition(HttpMetricsListener::class)->getArgument('$routeMapFile'));
+        self::assertSame('%kernel.cache_dir%/' . RouteTemplateWarmer::FILE, $container->getDefinition(HttpMetricsListener::class)->getArgument('$routeMapFile'), 'no build dir parameter: the cache dir');
         self::assertSame('2.0.1', $exporter->getArgument('$resourceAttributes')['service.version']);
         self::assertSame(self::DSN, $container->getDefinition(MetricsDsnSource::class)->getArgument('$dsn'));
         self::assertNull($container->getDefinition(MetricsDsnSource::class)->getArgument('$resolver'));
@@ -154,6 +156,33 @@ final class MetricsConfigurationTest extends TestCase
         }
 
         $this->addToAssertionCount(1);
+    }
+
+    public function testTheExporterUsesTheUndecoratedTransportWhenThereIsOne(): void
+    {
+        $container = $this->load(['enabled' => true]);
+        $pass      = new MetricsHttpClientPass();
+
+        $pass->process($container);
+        self::assertEquals(new Reference('http_client'), $container->getDefinition(MetricsExporter::class)->getArgument('$httpClient'), 'no transport service: http_client');
+
+        $container->register('http_client.transport', stdClass::class);
+        $pass->process($container);
+        self::assertEquals(new Reference('http_client.transport'), $container->getDefinition(MetricsExporter::class)->getArgument('$httpClient'), 'a retry_failed host: the client below the retries');
+
+        $off = $this->load(['enabled' => false]);
+        $pass->process($off);
+        self::assertFalse($off->hasDefinition(MetricsExporter::class));
+    }
+
+    public function testTheRouteMapLivesInTheBuildDirWhenTheKernelHasOne(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.environment', 'test');
+        $container->setParameter('kernel.build_dir', '/build');
+        (new NowoBeaconExtension())->load([['dsn' => self::DSN, 'metrics' => ['enabled' => true]]], $container);
+
+        self::assertSame('%kernel.build_dir%/' . RouteTemplateWarmer::FILE, $container->getDefinition(HttpMetricsListener::class)->getArgument('$routeMapFile'));
     }
 
     public function testInvalidAttributeKeysAndBoundsAreRefused(): void

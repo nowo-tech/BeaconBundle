@@ -378,7 +378,7 @@ export is dropped and logged once per `flush_interval`, with the HTTP status or 
 | `process.memory.peak` | gauge | `By` | none (only exported together with other data: a window with nothing measured, such as a health probe or `cache:clear`, sends nothing) |
 | `beacon.metrics.dropped` | counter | `1` | none (observations dropped: series cap, invalid name or value) |
 
-`metrics.instruments.http_server` also controls the query count. Requests under `ignore_paths` are not measured. The route template comes from a map written by a cache warmer (`nowo_beacon_route_templates.php` in the cache directory): the route collection is never loaded at runtime, and a route missing from the map is labelled with its name. Run `cache:warmup` (or `cache:clear`) after changing routes.
+`metrics.instruments.http_server` also controls the query count. Requests under `ignore_paths` are not measured. The route template comes from a map written by a cache warmer (`nowo_beacon_route_templates.php` in the build directory, the cache directory on older kernels; world-readable per the umask, and an unreadable or broken file falls back to route names): the route collection is never loaded at runtime, and a route missing from the map is labelled with its name. Run `cache:warmup` (or `cache:clear`) after changing routes.
 
 ### Application metrics
 
@@ -392,7 +392,7 @@ $this->metrics->gauge('orders.open', 12);
 $this->metrics->histogram('orders.value', 49.9);
 ```
 
-Allowlist keys that look sensitive (token, password, secret, authorization, cookie, dsn, credential, api key) are refused when the configuration is built.
+Allowlist keys that look sensitive (the same test Beacon uses to redact keys elsewhere: token, password, secret, authorization, cookie, dsn, ...) are refused when the configuration is built.
 
 Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. Histograms use the bounds
 0.005 ... 10 (suited to seconds). The calls do nothing while metrics are off.
@@ -408,7 +408,7 @@ Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. 
 - **Worker mode.** The aggregate is the only state kept across requests; per-request state (timers, the Doctrine query
   count) lives in services reset by `kernel.reset`. Nothing touches the host EntityManager. Exports start after the
   response is sent.
-- **An unreachable Beacon costs one short attempt per interval.** Exports use a client without retries and `metrics.timeout` (2 s). After a failed export no export is attempted for one `flush_interval`: a persistent process remembers it in memory, classic processes in a small `cache.app` item (the window is discarded meanwhile, so memory stays bounded).
+- **An unreachable Beacon costs one short attempt per interval.** Exports use a client without retries (the undecorated `http_client.transport` when `framework.http_client.retry_failed` is set) and `metrics.timeout` (2 s). After a failed export no export is attempted for one `flush_interval`: a persistent process remembers it in memory, classic processes in a small `cache.app` item keyed per Beacon host and project (the window is discarded meanwhile, so memory stays bounded).
 - **Credentials.** The same `X-Beacon-Auth` header as the Envelope transport; redirects are never followed; the
   credentials never appear in logs. With a `credentials_provider`, the exporter follows rotations.
 - **No extra database work.** The query counter only increments an integer; no SQL text or parameter is read.
