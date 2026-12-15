@@ -117,6 +117,24 @@ final class MetricAggregatorTest extends TestCase
         self::assertSame(2.0, $snapshot->points[0]->value);
     }
 
+    public function testBuiltInInstrumentsLeaveAFifthOfTheCapToApplicationMetrics(): void
+    {
+        $aggregator = $this->aggregator(10, ['k']);
+        for ($i = 0; $i < 20; ++$i) {
+            $aggregator->counter('http', 1.0, ['route' => 'r' . $i], true);
+        }
+
+        self::assertSame(8, $aggregator->seriesCount(), 'built-ins stop at 80% of max_series');
+
+        $aggregator->counter('app', 1.0, ['k' => 'a']);
+        $aggregator->counter('app', 1.0, ['k' => 'b']);
+        $aggregator->counter('app', 1.0, ['k' => 'c']);
+
+        $snapshot = $aggregator->drain();
+        self::assertCount(10, $snapshot->points, 'the application still has its reserve');
+        self::assertSame(12 + 1, $snapshot->dropped);
+    }
+
     public function testUntrustedAttributesFollowTheAllowlist(): void
     {
         $aggregator = $this->aggregator(10, ['plan', 'flag', 'ratio', 'blob', 'note']);

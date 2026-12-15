@@ -10,15 +10,12 @@ use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
-use Symfony\Component\Routing\Route;
-use Symfony\Component\Routing\RouterInterface;
 use Symfony\Contracts\Service\ResetInterface;
-use Throwable;
 
-use function array_key_exists;
-use function count;
 use function in_array;
 use function intdiv;
+use function is_array;
+use function is_file;
 use function is_string;
 use function microtime;
 
@@ -37,24 +34,21 @@ final class HttpMetricsListener implements EventSubscriberInterface, ResetInterf
 
     private const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE'];
 
-    /** Upper bound of the route name → template map. */
-    private const MAX_TEMPLATES = 512;
-
     private ?float $startedAt = null;
 
     private ?float $duration = null;
 
     private ?int $status = null;
 
-    /** @var array<string, string> route name => template (bounded, a server capability, no request data) */
-    private array $templates = [];
+    /** @var array<string, string>|null route name => template, read once from the warmed file (a server capability, no request data) */
+    private ?array $templates = null;
 
     /**
      * @param list<string> $ignorePaths
      */
     public function __construct(
         private readonly MetricAggregator $aggregator,
-        private readonly ?RouterInterface $router = null,
+        private readonly ?string $routeMapFile = null,
         private readonly ?QueryCounter $queries = null,
         private readonly array $ignorePaths = IgnoredRequestPath::DEFAULTS,
     ) {
@@ -133,32 +127,20 @@ final class HttpMetricsListener implements EventSubscriberInterface, ResetInterf
     }
 
     /**
-     * Route template of a route name (`/users/{id}`); the name itself when the router does not know it.
+     * Route template of a route name (`/users/{id}`), from the map {@see RouteTemplateWarmer} wrote at cache warm-up.
+     * The route collection is never loaded at runtime (that parses every route file); without the map, or for a route
+     * it does not hold, the route name itself is used (bounded, no request data either).
      */
     private function template(string $name): string
     {
-        if (array_key_exists($name, $this->templates)) {
-            return $this->templates[$name];
+        if ($this->templates === null) {
+            $map = $this->routeMapFile !== null && is_file($this->routeMapFile) ? include $this->routeMapFile : [];
+            // @igor-ignore - Read once per process from the warmed cache file (route name => template), no request data.
+            $this->templates = is_array($map) ? $map : [];
         }
 
-        $template = $name;
-        try {
-            $route = $this->router?->getRouteCollection()->get($name);
-            if ($route instanceof Route) {
-                $template = $route->getPath();
-            }
-        } catch (Throwable) {
-            // The route collection could not be read: the name is bounded and carries no request data either.
-        }
+        $template = $this->templates[$name] ?? null;
 
-        if (count($this->templates) >= self::MAX_TEMPLATES) {
-            // @igor-ignore - Bounded server capability cache (route name => template), no request data.
-            $this->templates = [];
-        }
-
-        // @igor-ignore - Bounded server capability cache (route name => template), no request data.
-        $this->templates[$name] = $template;
-
-        return $template;
+        return is_string($template) ? $template : $name;
     }
 }

@@ -136,6 +136,8 @@ nowo_beacon:
   `FRANKENPHP_WORKER`), set `metrics.process: persistent`.
 - `Nowo\BeaconBundle\Metrics\BeaconMetrics` is always an injectable service; while metrics are off its methods do nothing, so
   application code needs no condition.
+- Run `bin/console cache:warmup` (or `cache:clear`) on deploy as usual: a cache warmer writes the route-template map the HTTP instrument reads. Without it, routes are labelled with their name.
+- Exports use a client without retries and a short timeout (`metrics.timeout`, 2 s); after a failure they pause for one `flush_interval`.
 - Doctrine query counting uses a DBAL middleware (`doctrine.middleware` tag) and needs `doctrine/dbal`; switch it off
   with `metrics.instruments.doctrine: false`.
 ## To 1.28.0

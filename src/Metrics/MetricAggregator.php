@@ -11,6 +11,7 @@ use function array_fill;
 use function array_key_exists;
 use function count;
 use function in_array;
+use function intdiv;
 use function is_bool;
 use function is_finite;
 use function is_float;
@@ -43,6 +44,9 @@ final class MetricAggregator
     public const MAX_ATTRIBUTES = 8;
 
     public const MAX_VALUE_LENGTH = 128;
+
+    /** 1 / RESERVED_DIVISOR of `max_series` is kept for series with application attributes (`BeaconMetrics`). */
+    public const RESERVED_DIVISOR = 5;
 
     /** Default histogram bounds, seconds. */
     public const DURATION_BOUNDS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
@@ -183,7 +187,10 @@ final class MetricAggregator
         $clean = $this->sanitize($attributes, $trusted);
         $key   = $kind . '|' . $name . '|' . json_encode($clean);
         if (!array_key_exists($key, $this->series)) {
-            if (count($this->series) >= $this->maxSeries) {
+            // Built-in instruments (trusted) leave a fifth of the cap to application metrics, so anonymous traffic
+            // (routes, message classes) cannot crowd them out.
+            $limit = $trusted ? $this->maxSeries - intdiv($this->maxSeries, self::RESERVED_DIVISOR) : $this->maxSeries;
+            if (count($this->series) >= $limit) {
                 // @igor-ignore - Intentional, bounded aggregate that lives across requests; emptied at every export.
                 ++$this->dropped;
 

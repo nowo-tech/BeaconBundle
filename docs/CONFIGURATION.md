@@ -64,6 +64,7 @@ nowo_beacon:
         process: auto                  # auto | persistent | classic
         instruments: { http_server: true, messenger: true, doctrine: true, process_memory: true, scheduler: true }
         attributes: []                 # allowlist for BeaconMetrics attribute keys
+        timeout: 2.0                   # seconds per export, no retries
         max_series: 500
     environment: '%kernel.environment%'
     release: '%env(string:default::BEACON_RELEASE)%'
@@ -362,7 +363,8 @@ export is dropped and logged once per `flush_interval`, with the HTTP status or 
 | `metrics.process` | `auto` \| `persistent` \| `classic` | `auto` | `auto` treats a FrankenPHP worker (`FRANKENPHP_WORKER`) as persistent; classic processes export after every response / command. |
 | `metrics.instruments.*` | bool | `true` | `http_server`, `messenger`, `doctrine`, `process_memory`, `scheduler`. |
 | `metrics.attributes` | list of keys | `[]` | Allowlist for `BeaconMetrics` attributes (`[a-z][a-z0-9_.]*`). |
-| `metrics.max_series` | int, 1-10000 | `500` | Distinct (name, attributes) series kept between exports. |
+| `metrics.timeout` | float | `2.0` | Seconds an export may take. Exports never retry. |
+| `metrics.max_series` | int, 1-10000 | `500` | Distinct (name, attributes) series kept between exports; a fifth is reserved for application metrics, so built-in instruments stop at 80%. |
 
 ### Built-in instruments
 
@@ -370,13 +372,13 @@ export is dropped and logged once per `flush_interval`, with the HTTP status or 
 |---|---|---|---|
 | `http.server.request.duration` | histogram | `s` | `http.route` (route template, `unmatched` without a route), `http.request.method`, `http.response.status_class` |
 | `db.client.request.query_count` | histogram | `{query}` | none |
-| `messenger.message.handled` / `messenger.message.failed` | counter | `{message}` | `messenger.message.class` |
+| `messenger.message.handled` / `messenger.message.failed` | counter | `{message}` | `messenger.message.class` (`get_debug_type()`: anonymous classes read `class@anonymous`) |
 | `messenger.message.duration` | histogram | `s` | `messenger.message.class`, `messenger.outcome` |
 | `scheduler.run.duration` | histogram | `s` | `scheduler.message.class`, `scheduler.outcome` |
-| `process.memory.peak` | gauge | `By` | none |
+| `process.memory.peak` | gauge | `By` | none (only exported together with other data: a window with nothing measured, such as a health probe or `cache:clear`, sends nothing) |
 | `beacon.metrics.dropped` | counter | `1` | none (observations dropped: series cap, invalid name or value) |
 
-`metrics.instruments.http_server` also controls the query count. Requests under `ignore_paths` are not measured.
+`metrics.instruments.http_server` also controls the query count. Requests under `ignore_paths` are not measured. The route template comes from a map written by a cache warmer (`nowo_beacon_route_templates.php` in the cache directory): the route collection is never loaded at runtime, and a route missing from the map is labelled with its name. Run `cache:warmup` (or `cache:clear`) after changing routes.
 
 ### Application metrics
 
@@ -389,6 +391,8 @@ $this->metrics->counter('orders.created', 1, ['plan' => 'pro']);
 $this->metrics->gauge('orders.open', 12);
 $this->metrics->histogram('orders.value', 49.9);
 ```
+
+Allowlist keys that look sensitive (token, password, secret, authorization, cookie, dsn, credential, api key) are refused when the configuration is built.
 
 Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. Histograms use the bounds
 0.005 ... 10 (suited to seconds). The calls do nothing while metrics are off.
@@ -404,6 +408,7 @@ Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. 
 - **Worker mode.** The aggregate is the only state kept across requests; per-request state (timers, the Doctrine query
   count) lives in services reset by `kernel.reset`. Nothing touches the host EntityManager. Exports start after the
   response is sent.
+- **An unreachable Beacon costs one short attempt per interval.** Exports use a client without retries and `metrics.timeout` (2 s). After a failed export no export is attempted for one `flush_interval`: a persistent process remembers it in memory, classic processes in a small `cache.app` item (the window is discarded meanwhile, so memory stays bounded).
 - **Credentials.** The same `X-Beacon-Auth` header as the Envelope transport; redirects are never followed; the
   credentials never appear in logs. With a `credentials_provider`, the exporter follows rotations.
 - **No extra database work.** The query counter only increments an integer; no SQL text or parameter is read.

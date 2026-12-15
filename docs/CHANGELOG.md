@@ -110,6 +110,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     A failed export never breaks the application and is logged once per interval with the HTTP status or exception
     class only.
   - A recorded export (`tests/Fixtures/Metrics/export-v1.bin`) pins the wire format.
+  - Hardening from audit ZKS: route templates come from a cache-warmer map, never from the route collection at runtime;
+    exports use a client without retries and `metrics.timeout` (default 2 s), and a failed export pauses exports for one
+    `flush_interval` (in memory, or a `cache.app` item in classic processes); a window with nothing measured is not
+    exported just for the memory gauge; Messenger classes are labelled with `get_debug_type()`; a fifth of `max_series`
+    is reserved for application metrics; allowlist keys that look sensitive are refused; the protobuf varint encoder
+    refuses negative values.
 - `IngestPaths::otlpUrl()` (OTLP/HTTP URL of a signal).
 
 ## [1.28.0] - 2026-12-15

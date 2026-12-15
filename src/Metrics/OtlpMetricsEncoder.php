@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Metrics;
 
+use InvalidArgumentException;
+
 use function array_values;
 use function chr;
 use function implode;
@@ -172,6 +174,10 @@ final class OtlpMetricsEncoder
 
     private function varint(int $value): string
     {
+        if ($value < 0) {
+            throw new InvalidArgumentException('A protobuf varint here is never negative.');
+        }
+
         $bytes = [];
         while ($value >= 0x80) {
             $bytes[] = chr(($value & 0x7F) | 0x80);

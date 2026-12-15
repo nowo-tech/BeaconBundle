@@ -15,6 +15,7 @@ use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Contracts\Service\ResetInterface;
 
 use function class_exists;
+use function get_debug_type;
 use function microtime;
 
 /**
@@ -78,7 +79,7 @@ final class MessengerMetricsListener implements EventSubscriberInterface, ResetI
             $message = $message->envelope instanceof Envelope ? $message->envelope->getMessage() : $message;
         }
 
-        $attributes = ['messenger.message.class' => $message::class];
+        $attributes = ['messenger.message.class' => get_debug_type($message)];
         if ($this->messenger) {
             $this->aggregator->counter($counter, 1.0, $attributes, true, '{message}');
         }
@@ -93,7 +94,7 @@ final class MessengerMetricsListener implements EventSubscriberInterface, ResetI
         }
 
         if ($this->scheduler && class_exists(ScheduledStamp::class) && $envelope->last(ScheduledStamp::class) instanceof StampInterface) {
-            $this->aggregator->histogram('scheduler.run.duration', $duration, ['scheduler.message.class' => $message::class, 'scheduler.outcome' => $outcome], true, 's');
+            $this->aggregator->histogram('scheduler.run.duration', $duration, ['scheduler.message.class' => get_debug_type($message), 'scheduler.outcome' => $outcome], true, 's');
         }
     }
 }

@@ -35,21 +35,23 @@ final class MetricsExporterIntegrationTest extends TestCase
         self::assertInstanceOf(MetricsExporter::class, $container->get(MetricsExporter::class));
         $metrics->counter('orders.created', 2, ['plan' => 'pro', 'email' => 'someone@example.com']);
 
-        $request  = Request::create('/missing/42');
+        $request  = Request::create('/users/42?token=abc');
         $response = $kernel->handle($request, HttpKernelInterface::MAIN_REQUEST, true);
         $kernel->terminate($request, $response);
 
         $requests = $container->get('app.metrics_requests');
         self::assertInstanceOf(ArrayObject::class, $requests);
-        // The 404 also goes to the Envelope endpoint; only the OTLP requests count here.
+        // Only the OTLP requests count here.
         $exports = array_values(array_filter($requests->getArrayCopy(), static fn (array $entry): bool => str_contains($entry[0], '/otlp/')));
         self::assertCount(1, $exports);
         [$url, $body] = $exports[0];
         self::assertSame('https://beacon.example.invalid/api/ingest/v1/7/otlp/v1/metrics', $url);
         self::assertTrue(str_contains((string) $body, 'orders.created'));
         self::assertTrue(str_contains((string) $body, 'http.server.request.duration'));
-        self::assertTrue(str_contains((string) $body, 'unmatched'), 'the raw path is never a label');
-        self::assertFalse(str_contains((string) $body, '/missing/42'));
+        self::assertFileExists($kernel->getCacheDir() . '/nowo_beacon_route_templates.php', 'written by the cache warmer');
+        self::assertTrue(str_contains((string) $body, '/users/{id}'), 'the route template is the label');
+        self::assertFalse(str_contains((string) $body, '/users/42'), 'the raw path is never a label');
+        self::assertFalse(str_contains((string) $body, 'token=abc'));
         self::assertFalse(str_contains((string) $body, 'someone@example.com'));
         self::assertFalse(str_contains((string) $body, 'secretkey'));
 

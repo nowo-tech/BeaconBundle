@@ -71,6 +71,7 @@ use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\MetricsExporter;
 use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
 use Nowo\BeaconBundle\Metrics\QueryCounter;
+use Nowo\BeaconBundle\Metrics\RouteTemplateWarmer;
 use Nowo\BeaconBundle\Monolog\BeaconMonologHandler;
 use Nowo\BeaconBundle\Routing\BeaconRouteLoader;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
@@ -546,17 +547,19 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         }
 
         $exporter = new Definition(MetricsExporter::class, [
-            '$aggregator'         => new Reference(MetricAggregator::class),
-            '$dsnSource'          => new Reference(MetricsDsnSource::class),
-            '$httpClient'         => new Reference($async ? 'nowo.beacon.ingest_http_client' : 'nowo.beacon.ingest_http_client.sync'),
+            '$aggregator' => new Reference(MetricAggregator::class),
+            '$dsnSource'  => new Reference(MetricsDsnSource::class),
+            // No retries (the retrying ingest client would hold the worker for seconds against an overloaded Beacon).
+            '$httpClient'         => new Reference('http_client'),
             '$ingestPaths'        => new Reference(IngestPathResolver::class),
             '$resourceAttributes' => $resource,
             '$flushInterval'      => (int) $metrics['flush_interval'],
             '$recordMemory'       => (bool) $instruments['process_memory'],
             '$async'              => $async,
-            '$timeout'            => (float) $config['timeout'],
+            '$timeout'            => (float) $metrics['timeout'],
             '$verifyPeer'         => (bool) $config['verify_peer'],
             '$logger'             => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            '$backoffCache'       => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
         ]);
         $exporter->setPublic(false);
         $container->setDefinition(MetricsExporter::class, $exporter);
@@ -584,15 +587,23 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
         if ((bool) $instruments['http_server']) {
             $http = new Definition(HttpMetricsListener::class, [
-                '$aggregator'  => new Reference(MetricAggregator::class),
-                '$router'      => new Reference('router', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                '$queries'     => $queries instanceof Definition ? new Reference(QueryCounter::class) : null,
-                '$ignorePaths' => $config['ignore_paths'],
+                '$aggregator'   => new Reference(MetricAggregator::class),
+                '$routeMapFile' => '%kernel.cache_dir%/' . RouteTemplateWarmer::FILE,
+                '$queries'      => $queries instanceof Definition ? new Reference(QueryCounter::class) : null,
+                '$ignorePaths'  => $config['ignore_paths'],
             ]);
             $http->addTag('kernel.event_subscriber');
             $http->addTag('kernel.reset', ['method' => 'reset']);
             $http->setPublic(false);
             $container->setDefinition(HttpMetricsListener::class, $http);
+
+            $warmer = new Definition(RouteTemplateWarmer::class, [
+                '$router' => new Reference('router'),
+                '$file'   => '%kernel.cache_dir%/' . RouteTemplateWarmer::FILE,
+            ]);
+            $warmer->addTag('kernel.cache_warmer');
+            $warmer->setPublic(false);
+            $container->setDefinition(RouteTemplateWarmer::class, $warmer);
         }
 
         if (((bool) $instruments['messenger'] || (bool) $instruments['scheduler']) && class_exists(WorkerMessageFailedEvent::class)) {

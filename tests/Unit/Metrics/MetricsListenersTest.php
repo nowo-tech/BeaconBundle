@@ -16,6 +16,7 @@ use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\MetricsExporter;
 use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
 use Nowo\BeaconBundle\Metrics\QueryCounter;
+use Nowo\BeaconBundle\Metrics\RouteTemplateWarmer;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -46,10 +47,17 @@ use Symfony\Component\Scheduler\Generator\MessageContext;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
 
+use function bin2hex;
+use function file_put_contents;
+use function random_bytes;
+use function sys_get_temp_dir;
+use function unlink;
+
 #[CoversClass(HttpMetricsListener::class)]
 #[CoversClass(MessengerMetricsListener::class)]
 #[CoversClass(MetricsFlushListener::class)]
 #[CoversClass(QueryCounter::class)]
+#[CoversClass(RouteTemplateWarmer::class)]
 final class MetricsListenersTest extends TestCase
 {
     private function kernel(): HttpKernelInterface
@@ -70,14 +78,22 @@ final class MetricsListenersTest extends TestCase
         return $out;
     }
 
-    private function router(): RouterInterface
+    /**
+     * The map the warmer writes. The router must be asked for its collection exactly once, here: whatever runs
+     * afterwards (the listener) must never load the route collection.
+     */
+    private function warmedMap(): string
     {
         $collection = new RouteCollection();
         $collection->add('user_show', new Route('/users/{id}'));
-        $router = $this->createStub(RouterInterface::class);
-        $router->method('getRouteCollection')->willReturn($collection);
+        $router = $this->createMock(RouterInterface::class);
+        $router->expects(self::once())->method('getRouteCollection')->willReturn($collection);
 
-        return $router;
+        $file = sys_get_temp_dir() . '/beacon-listener-map-' . bin2hex(random_bytes(4)) . '.php';
+        (new RouteTemplateWarmer($router, $file))->warmUp(sys_get_temp_dir());
+        self::assertFileExists($file);
+
+        return $file;
     }
 
     private function request(string $path, string $routeName, string $method = 'GET', int $status = 200, ?HttpMetricsListener $listener = null): void
@@ -97,7 +113,7 @@ final class MetricsListenersTest extends TestCase
     {
         $aggregator = new MetricAggregator();
         $queries    = new QueryCounter();
-        $listener   = new HttpMetricsListener($aggregator, $this->router(), $queries);
+        $listener   = new HttpMetricsListener($aggregator, $this->warmedMap(), $queries);
 
         $request = Request::create('/users/12345?token=abc', 'GET');
         $request->attributes->set('_route', 'user_show');
@@ -133,32 +149,34 @@ final class MetricsListenersTest extends TestCase
         self::assertCount(2, $points);
     }
 
-    public function testUnknownRouteAndBrokenRouterFallBackToTheName(): void
+    public function testUnknownRouteMissingMapAndBrokenMapFallBackToTheName(): void
     {
         $aggregator = new MetricAggregator();
-        $broken     = $this->createStub(RouterInterface::class);
-        $broken->method('getRouteCollection')->willThrowException(new RuntimeException('no collection'));
+        $broken     = sys_get_temp_dir() . '/beacon-listener-broken-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($broken, "<?php\n\nreturn 'not a map';\n");
 
-        $this->request('/a', 'missing', 'GET', 200, new HttpMetricsListener($aggregator, $this->router()));
-        $this->request('/b', 'broken', 'GET', 200, new HttpMetricsListener($aggregator, $broken));
+        $this->request('/a', 'missing', 'GET', 200, new HttpMetricsListener($aggregator, $this->warmedMap()));
+        $this->request('/b', 'no_file', 'GET', 200, new HttpMetricsListener($aggregator, '/nonexistent/map.php'));
+        $this->request('/c', 'broken', 'GET', 200, new HttpMetricsListener($aggregator, $broken));
+        unlink($broken);
 
         $routes = array_map(static fn (MetricPoint $p): string => $p->attributes['http.route'], $aggregator->drain()->points);
-        self::assertSame(['missing', 'broken'], $routes);
+        self::assertSame(['missing', 'no_file', 'broken'], $routes);
     }
 
-    public function testTemplateMapIsBoundedAndReused(): void
+    public function testTheMapIsReadOnceAndTheRouteCollectionIsNeverLoadedAtRuntime(): void
     {
         $aggregator = new MetricAggregator(10000);
-        $listener   = new HttpMetricsListener($aggregator, $this->router());
+        $listener   = new HttpMetricsListener($aggregator, $this->warmedMap());
 
-        for ($i = 0; $i < 520; ++$i) {
-            $this->request('/r' . $i, 'route_' . $i, 'GET', 200, $listener);
+        for ($i = 0; $i < 20; ++$i) {
+            $this->request('/users/' . $i, 'user_show', 'GET', 200, $listener);
         }
 
-        $this->request('/users/1', 'user_show', 'GET', 200, $listener);
-        $this->request('/users/2', 'user_show', 'GET', 200, $listener);
-
-        self::assertGreaterThan(500, $aggregator->seriesCount());
+        $points = $aggregator->drain()->points;
+        self::assertCount(1, $points);
+        self::assertSame('/users/{id}', $points[0]->attributes['http.route']);
+        self::assertSame(20, $points[0]->count);
     }
 
     public function testIgnoredPathsSubRequestsAndMissingResponsesRecordNothing(): void
@@ -243,8 +261,16 @@ final class MetricsListenersTest extends TestCase
         $listener->onReceived(new WorkerMessageReceivedEvent($this->envelope(new RedispatchMessage($inner, 'async'), true), 'scheduler_default'));
         $listener->onHandled(new WorkerMessageHandledEvent($this->envelope(new RedispatchMessage($inner, 'async'), true), 'scheduler_default'));
 
-        $names = array_map(static fn (MetricPoint $p): string => $p->name, $aggregator->drain()->points);
+        $points = $aggregator->drain()->points;
+        $names  = array_map(static fn (MetricPoint $p): string => $p->name, $points);
         self::assertContains('scheduler.run.duration', $names);
+        foreach ($points as $point) {
+            foreach ($point->attributes as $value) {
+                self::assertStringNotContainsString("\0", $value, 'anonymous classes carry no NUL byte and no file path');
+            }
+        }
+
+        self::assertSame('class@anonymous', $points[0]->attributes['messenger.message.class']);
     }
 
     public function testMessengerAndSchedulerInstrumentsCanBeSwitchedOffSeparately(): void

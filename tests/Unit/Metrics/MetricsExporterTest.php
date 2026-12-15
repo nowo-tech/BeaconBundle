@@ -14,7 +14,10 @@ use Nowo\BeaconBundle\Tests\Fixtures\ArrayLogger;
 use Nowo\BeaconBundle\Tests\Fixtures\Metrics\ProtobufReader as P;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use Psr\Cache\CacheItemPoolInterface;
 use RuntimeException;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -48,7 +51,7 @@ final class MetricsExporterTest extends TestCase
      * @param list<int|string|Throwable> $statuses
      * @param 'auto'|'legacy'|'versioned' $mode
      */
-    private function exporter(array $statuses = [], bool $async = false, bool $memory = false, string $dsn = self::DSN, string $mode = 'auto'): MetricsExporter
+    private function exporter(array $statuses = [], bool $async = false, bool $memory = false, string $dsn = self::DSN, string $mode = 'auto', ?CacheItemPoolInterface $cache = null): MetricsExporter
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$statuses): MockResponse {
             $this->requests[] = ['method' => $method, 'url' => $url, 'options' => $options];
@@ -78,6 +81,7 @@ final class MetricsExporterTest extends TestCase
             $this->logger,
             'beacon-bundle/1.29.0',
             fn (): float => $this->time,
+            $cache,
         );
     }
 
@@ -120,10 +124,93 @@ final class MetricsExporterTest extends TestCase
 
     public function testPeakMemoryGaugeIsRecordedAtEveryExport(): void
     {
+        $this->aggregator->counter('jobs.done', 1.0, [], true);
         $this->exporter([], false, true)->flush();
 
         self::assertCount(1, $this->requests);
         self::assertStringContainsString('process.memory.peak', (string) $this->requests[0]['options']['body']);
+    }
+
+    public function testAWindowWithNothingMeasuredIsNeverExportedJustForTheMemoryGauge(): void
+    {
+        $exporter = $this->exporter([], false, true);
+
+        $exporter->flush();
+
+        self::assertSame([], $this->requests, 'health probes and cache:clear never POST');
+    }
+
+    public function testAFailedExportPausesExportsForOneIntervalAcrossClassicProcesses(): void
+    {
+        $cache = new ArrayAdapter();
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([503], false, false, self::DSN, 'auto', $cache)->flush();
+        self::assertCount(1, $this->requests, 'a 503 is sent exactly once (no retries)');
+
+        // The next request is a new process: a new exporter sharing only the cache.
+        $this->time += 5;
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([], false, false, self::DSN, 'auto', $cache)->flush();
+        self::assertCount(1, $this->requests, 'inside the interval nothing is exported');
+        self::assertSame(0, $this->aggregator->seriesCount(), 'the window is discarded, memory stays bounded');
+
+        $cache->clear();
+        $this->time += 61;
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([], false, false, self::DSN, 'auto', new ArrayAdapter())->flush();
+        self::assertCount(2, $this->requests, 'after the interval exports resume');
+    }
+
+    public function testAPersistentProcessPausesInMemoryEvenWithoutACache(): void
+    {
+        $exporter = $this->exporter([503]);
+        $this->aggregator->counter('c', 1.0, [], true);
+        $exporter->flush();
+        $this->time += 10;
+        $this->aggregator->counter('c', 1.0, [], true);
+        $exporter->flush();
+
+        self::assertCount(1, $this->requests);
+
+        $this->time += 60;
+        $this->aggregator->counter('c', 1.0, [], true);
+        $exporter->flush();
+        self::assertCount(2, $this->requests);
+    }
+
+    public function testAnAsyncFailureFoundAtCompletePausesToo(): void
+    {
+        $exporter = $this->exporter([500], true);
+        $this->aggregator->counter('c', 1.0, [], true);
+        $exporter->flush();
+        $exporter->complete();
+        $this->aggregator->counter('c', 1.0, [], true);
+        $exporter->flush();
+
+        self::assertCount(1, $this->requests);
+    }
+
+    public function testABrokenBackoffCacheNeverBreaksTheExport(): void
+    {
+        $broken = new class extends ArrayAdapter {
+            public function hasItem(mixed $key): bool
+            {
+                throw new RuntimeException('cache down');
+            }
+
+            public function getItem(mixed $key): CacheItem
+            {
+                throw new RuntimeException('cache down');
+            }
+        };
+        $this->aggregator->counter('c', 1.0, [], true);
+
+        $this->exporter([503], false, false, self::DSN, 'auto', $broken)->flush();
+        ++$this->time;
+        $this->aggregator->counter('c', 1.0, [], true);
+        $this->exporter([], false, false, self::DSN, 'auto', $broken)->flush();
+
+        self::assertCount(2, $this->requests, 'a cache that fails reads as "not paused"');
     }
 
     public function testDroppedObservationsRideInTheFirstRequest(): void

@@ -10,6 +10,7 @@ use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Envelope\ExplicitTlsHttpClient;
 use Nowo\BeaconBundle\Ingest\IngestPathResolver;
 use Nowo\BeaconBundle\Ingest\IngestPaths;
+use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
@@ -46,6 +47,8 @@ final class MetricsExporter
 
     public const MEMORY_METRIC = 'process.memory.peak';
 
+    public const BACKOFF_KEY = 'nowo_beacon_metrics_backoff';
+
     /** @var list<array{0: ResponseInterface, 1: bool, 2: string, 3: BeaconDsn}> response, versioned path, body, DSN */
     private array $pending = [];
 
@@ -54,6 +57,8 @@ final class MetricsExporter
     private float $lastLoggedAt = 0.0;
 
     private bool $shutdownArmed = false;
+
+    private float $backoffUntil = 0.0;
 
     private readonly HttpClientInterface $httpClient;
 
@@ -82,6 +87,7 @@ final class MetricsExporter
         private readonly ?LoggerInterface $logger = null,
         ?string $clientName = null,
         ?Closure $now = null,
+        private readonly ?CacheItemPoolInterface $backoffCache = null,
     ) {
         $this->httpClient = new ExplicitTlsHttpClient($httpClient, $verifyPeer);
         $this->clientName = $clientName ?? ClientUserAgent::resolve();
@@ -114,7 +120,8 @@ final class MetricsExporter
         $this->lastFlushAt = ($this->now)();
 
         try {
-            if ($this->recordMemory) {
+            // A window with nothing measured (health probe, cache:clear) is never exported just for the gauge.
+            if ($this->recordMemory && $this->aggregator->seriesCount() > 0) {
                 $this->aggregator->gauge(self::MEMORY_METRIC, (float) memory_get_peak_usage(true), [], true, 'By');
             }
 
@@ -125,6 +132,10 @@ final class MetricsExporter
 
             $dsn = $this->dsnSource->current();
             if (!$dsn instanceof BeaconDsn) {
+                return;
+            }
+
+            if ($this->backedOff()) {
                 return;
             }
 
@@ -256,6 +267,7 @@ final class MetricsExporter
     private function failed(string $reason): void
     {
         $now = ($this->now)();
+        $this->backOff($now);
         if ($now - $this->lastLoggedAt < $this->flushInterval) {
             return;
         }
@@ -263,5 +275,38 @@ final class MetricsExporter
         // @igor-ignore - Process-level log throttle of the intentionally shared aggregate.
         $this->lastLoggedAt = $now;
         $this->logger?->warning('Beacon metrics export failed.', ['reason' => $reason]);
+    }
+
+    /**
+     * Whether a recent export failed: no export for one `flush_interval`, so an unreachable or overloaded Beacon costs
+     * one attempt per interval instead of one per request. A persistent process keeps the deadline in memory; classic
+     * processes share it through a small cache item.
+     */
+    private function backedOff(): bool
+    {
+        if (($this->now)() < $this->backoffUntil) {
+            return true;
+        }
+
+        try {
+            return $this->backoffCache?->hasItem(self::BACKOFF_KEY) === true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function backOff(float $now): void
+    {
+        // @igor-ignore - Process-level back-off deadline of the intentionally shared aggregate.
+        $this->backoffUntil = $now + $this->flushInterval;
+        if (!$this->backoffCache instanceof CacheItemPoolInterface) {
+            return;
+        }
+
+        try {
+            $this->backoffCache->save($this->backoffCache->getItem(self::BACKOFF_KEY)->set(true)->expiresAfter($this->flushInterval));
+        } catch (Throwable) {
+            // The in-memory deadline still applies.
+        }
     }
 }

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Unit\Metrics;
 
+use InvalidArgumentException;
 use Nowo\BeaconBundle\Metrics\MetricPoint;
 use Nowo\BeaconBundle\Metrics\OtlpMetricsEncoder;
 use Nowo\BeaconBundle\Tests\Fixtures\Metrics\ExportFixture;
 use Nowo\BeaconBundle\Tests\Fixtures\Metrics\ProtobufReader as P;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 
 use function file_get_contents;
 use function strlen;
@@ -127,6 +129,14 @@ final class OtlpMetricsEncoderTest extends TestCase
         $metric = (string) P::first((string) P::first((string) P::first($request, 1), 2), 2);
         $kv     = P::first((string) P::first((string) P::first($metric, 5), 1), 7);
         self::assertSame($label, P::first((string) P::first((string) $kv, 2), 1));
+    }
+
+    public function testTheVarintEncoderRefusesNegativeValues(): void
+    {
+        $method = new ReflectionMethod(OtlpMetricsEncoder::class, 'varint');
+
+        $this->expectException(InvalidArgumentException::class);
+        $method->invoke(new OtlpMetricsEncoder(), -1);
     }
 
     private function metric(int $index): string

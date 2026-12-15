@@ -22,6 +22,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpKernel\Kernel;
+use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 use function sys_get_temp_dir;
 
@@ -72,11 +73,19 @@ final class MetricsKernel extends Kernel implements CompilerPassInterface
             }
         }
 
+        // The exporter uses the plain framework client (no retries): replace it with the recording mock too.
+        $container->getDefinition(MetricsExporter::class)->setArgument('$httpClient', new Definition(MockHttpClient::class, [new Reference('app.metrics_responder')]));
+
         foreach (self::PUBLIC_IDS as $id) {
             if ($container->hasDefinition($id)) {
                 $container->getDefinition($id)->setPublic(true);
             }
         }
+    }
+
+    protected function configureRoutes(RoutingConfigurator $routes): void
+    {
+        $routes->add('user_show', '/users/{id}')->controller(UserController::class);
     }
 
     protected function configureContainer(ContainerConfigurator $container): void
@@ -93,6 +102,7 @@ final class MetricsKernel extends Kernel implements CompilerPassInterface
 
         $services = $container->services();
         $services->set('logger', NullLogger::class);
+        $services->set(UserController::class)->public()->tag('controller.service_arguments');
         $services->set('app.metrics_requests', ArrayObject::class);
         $services->set('app.metrics_responder', Closure::class)
             ->factory([self::class, 'responder'])
