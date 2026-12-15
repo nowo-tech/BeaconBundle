@@ -15,6 +15,7 @@ use function preg_split;
 use function sprintf;
 use function str_contains;
 use function strlen;
+use function strtolower;
 use function trim;
 
 /**
@@ -23,8 +24,9 @@ use function trim;
  *
  * - `ignore`: Beacon stays off for that value, silently.
  * - `warn`: the same, plus one warning per process on `error_log()` / stderr ({@see DsnPolicyReporter}).
- * - `fail`: the same as `warn` at error level; `nowo:beacon:test --check-only` exits non-zero and the HealthKit
- *   `beacon_dsn` probe reports an error. It never aborts the kernel or a request.
+ * - `fail`: the same as `warn` at error level; `nowo:beacon:test --check-only` exits non-zero (the deploy gate). It never
+ *   aborts the kernel or a request, and the non-critical HealthKit `beacon_dsn` probe reports `degraded`, never `error`
+ *   (`warn` too), so the instance is never taken out of traffic.
  *
  * Env-only setting (REQ-RUNTIME-004: wiring / security): it is never read from the database. Immutable.
  */
@@ -117,14 +119,14 @@ final class DsnPolicy
 
     /**
      * A parser message without any part of the raw value: quoted fragments (the core parser quotes what it echoes,
-     * e.g. the scheme) become `"***"`, and a message that still contains a piece of the value (3+ characters between
-     * DSN separators) is replaced by the generic format hint.
+     * e.g. the scheme) become `"***"`, and a message that still contains a piece of the value (4+ characters between
+     * DSN separators, `http` / `https` excepted) is replaced by the generic format hint.
      */
     public static function safeReason(string $message, #[SensitiveParameter] string $raw): string
     {
         $reason = (string) preg_replace('/"[^"]*"/', '"***"', $message);
         foreach (preg_split('#[:/@?\#\s]+#', $raw) ?: [] as $piece) {
-            if (strlen($piece) >= 3 && str_contains($reason, $piece)) {
+            if (strlen($piece) >= 4 && !in_array(strtolower($piece), ['http', 'https'], true) && str_contains($reason, $piece)) {
                 return DsnCheck::GENERIC_DSN_REASON;
             }
         }

@@ -7,6 +7,7 @@ namespace Nowo\BeaconBundle\Connection;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
@@ -95,7 +96,8 @@ final class BeaconConnectionTester
         } catch (InvalidBeaconDsnException $exception) {
             return new ConnectionTestResult(
                 false,
-                'Invalid Beacon DSN: ' . $exception->getMessage(),
+                // 1.28.0 (audit ZKH-L1): the parser may echo part of the value (a key in the scheme position).
+                'Invalid Beacon DSN: ' . DsnPolicy::safeReason($exception->getMessage(), $dsnString),
             );
         }
 

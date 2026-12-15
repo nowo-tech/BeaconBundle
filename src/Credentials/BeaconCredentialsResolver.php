@@ -424,7 +424,7 @@ final class BeaconCredentialsResolver
         try {
             $previous = $this->parser->parse($raw);
         } catch (InvalidBeaconDsnException $e) {
-            $this->warnOnce('previous_dsn_invalid', 'The previous Beacon DSN is invalid ({reason}): it is ignored.', ['reason' => $e->getMessage()]);
+            $this->warnOnce('previous_dsn_invalid', 'The previous Beacon DSN is invalid ({reason}): it is ignored.', ['reason' => DsnPolicy::safeReason($e->getMessage(), $raw)]);
 
             return null;
         }

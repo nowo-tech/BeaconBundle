@@ -65,9 +65,6 @@ final class ResolvedBeaconCredentials
     }
 
     /**
-     * Current worker key, or null (see {@see workerKeyProblem()}).
-     */
-    /**
      * 1.28.0: {@see DsnCheck::OK}, {@see DsnCheck::MISSING} (no value anywhere) or {@see DsnCheck::INVALID} (a value
      * was set but refused), for `nowo_beacon.dsn_policy`.
      */
@@ -84,6 +81,9 @@ final class ResolvedBeaconCredentials
         return $this->workerKeyState ?? ($this->workerKey instanceof WorkerKey ? DsnCheck::OK : DsnCheck::MISSING);
     }
 
+    /**
+     * Current worker key, or null (see {@see workerKeyProblem()}).
+     */
     public function workerKey(): ?WorkerKey
     {
         return $this->workerKey;

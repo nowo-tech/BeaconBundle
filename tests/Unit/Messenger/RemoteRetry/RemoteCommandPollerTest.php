@@ -6,6 +6,9 @@ namespace Nowo\BeaconBundle\Tests\Unit\Messenger\RemoteRetry;
 
 use DateTimeImmutable;
 use LogicException;
+use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Dsn\DsnPolicy;
+use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\CommandResult;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\FailedMessageCommandExecutor;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\PollReport;
@@ -312,6 +315,34 @@ final class RemoteCommandPollerTest extends TestCase
         $report         = $poller->poll();
         self::assertSame(PollReport::STATUS_UNAVAILABLE, $report->status);
         self::assertSame(LogicException::class, $report->detail);
+    }
+
+    public function testWithoutDsnPolicyTheProblemIsLoggedOnce(): void
+    {
+        $poller = $this->poller(RemoteRetryFixtures::credentials(key: ''));
+        $poller->poll();
+        $poller->poll();
+
+        self::assertCount(1, $this->logger->messages('warning'));
+        self::assertStringContainsString('enabled but cannot run', $this->logger->messages('warning')[0]);
+    }
+
+    public function testWithDsnPolicyTheReporterOwnsTheProblem(): void
+    {
+        foreach (DsnPolicy::ACTIONS as $action) {
+            $lines       = [];
+            $credentials = new RemoteRetryCredentials(new BeaconDsnParser(), RemoteRetryFixtures::DSN, '', null, new DsnPolicyReporter(new DsnPolicy($action, $action), static function (string $line) use (&$lines): void {
+                $lines[] = $line;
+            }));
+            self::assertTrue($credentials->hasDsnPolicy());
+            $report = $this->poller($credentials)->poll();
+
+            self::assertSame(PollReport::STATUS_DISABLED, $report->status, $action);
+            self::assertSame([], $this->logger->messages('warning'), $action . ': no Monolog record');
+            self::assertCount($action === DsnPolicy::IGNORE ? 0 : 1, $lines, $action);
+        }
+
+        self::assertFalse(RemoteRetryFixtures::credentials()->hasDsnPolicy());
     }
 
     public function testDefaultMonotonicClock(): void

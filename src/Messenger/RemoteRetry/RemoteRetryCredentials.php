@@ -100,6 +100,14 @@ final class RemoteRetryCredentials
     }
 
     /**
+     * 1.28.0: whether `nowo_beacon.dsn_policy` reports the problems of {@see problem()} (then nobody else should).
+     */
+    public function hasDsnPolicy(): bool
+    {
+        return $this->dsnPolicy instanceof DsnPolicyReporter;
+    }
+
+    /**
      * Follows the credentials provider when one is configured.
      *
      * @phpstan-impure

@@ -113,6 +113,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the error / console / Messenger listeners and the Monolog handler. It now returns a `NullBeaconClient` and reports per
   `dsn_policy.on_invalid` (default: one warning). Static and `credentials_provider` modes behave the same. A literal
   (non-env) malformed DSN still fails container compilation, as does a literal malformed worker key.
+- Audit ZKH (1.28.0 review): `nowo:beacon:test` (real send and `--check-only` with `enabled: false`), the rotate
+  command and the resolver's previous-DSN warning also mask the parser reason, so a key typed in the scheme position
+  never appears; with `dsn_policy` wired, the remote-command poller leaves the "cannot run" message to the policy
+  reporter (`ignore` is silent, no Monolog record); `nowo.beacon.sync_transport` is declared as
+  `EnvelopeTransportInterface`; the `BeaconClientFactory` factory methods are marked `@internal`.
 - `BeaconClientFactory::createSyncTransport()` (the Messenger handler's transport in `transport.mode: messenger`) no
   longer throws for a disabled, empty or malformed DSN: it returns a `NullEnvelopeTransport` and reports per
   `dsn_policy`, so a worker never retries every `SendBeaconEnvelopeMessage` forever. Its declared return type widens from

@@ -76,6 +76,14 @@ final class ContainerSnapshot
     ];
 
     /**
+     * 1.28 declares `nowo.beacon.sync_transport` as EnvelopeTransportInterface (audit ZKH-I2: its factories return an
+     * EnvelopeTransport, a ResolvingEnvelopeTransport or a NullEnvelopeTransport); the snapshot maps it back.
+     */
+    public const RECLASSED_IN_1_28 = [
+        'nowo.beacon.sync_transport' => 'Nowo\\BeaconBundle\\Envelope\\EnvelopeTransport',
+    ];
+
+    /**
      * 1.27 registers beacon-php's state classes under their own ids (same tags) and keeps the former bundle ids as
      * deprecated wrapper services: the snapshot maps the core ids back to the 1.24.1 ids and leaves the wrappers out.
      */
@@ -101,7 +109,12 @@ final class ContainerSnapshot
                 continue;
             }
 
-            $services[self::RENAMED_IN_1_27[$id] ?? $id] = self::definition($definition);
+            $snapshot = self::definition($definition);
+            if (isset(self::RECLASSED_IN_1_28[$id])) {
+                $snapshot['class'] = self::RECLASSED_IN_1_28[$id];
+            }
+
+            $services[self::RENAMED_IN_1_27[$id] ?? $id] = $snapshot;
         }
 
         $aliases = [];

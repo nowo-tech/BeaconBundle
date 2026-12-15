@@ -72,7 +72,7 @@ final class Configuration implements ConfigurationInterface
                     ->defaultValue('')
                 ->end()
                 ->arrayNode('dsn_policy')
-                    ->info('1.28.0: what a missing or malformed BEACON_DSN / BEACON_WORKER_KEY does at runtime (ignore | warn | fail). Beacon is always off for that value (null client / no polling) and never throws; warn writes one line per process to error_log/stderr; fail does the same at error level, makes nowo:beacon:test --check-only exit non-zero and the HealthKit beacon_dsn probe report an error. Env-only (never from the database).')
+                    ->info('1.28.0: what a missing or malformed BEACON_DSN / BEACON_WORKER_KEY does at runtime (ignore | warn | fail). Beacon is always off for that value (null client / no polling) and never throws; warn writes one line per process to error_log/stderr; fail does the same at error level, makes nowo:beacon:test --check-only exit non-zero (the deploy gate); the non-critical HealthKit beacon_dsn probe reports degraded for warn and fail, never error. Env-only (never from the database).')
                     ->addDefaultsIfNotSet()
                     ->children()
                         ->enumNode('on_missing')

@@ -35,6 +35,7 @@ use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\DsnPolicyChecker;
 use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
+use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\Envelope\IngestHttpClientFactory;
 use Nowo\BeaconBundle\Envelope\PendingTransportRegistry;
 use Nowo\BeaconBundle\Envelope\SendBeaconEnvelopeMessageHandler;
@@ -338,7 +339,9 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         }
 
         if ($transportMode === 'messenger' && interface_exists(MessageBusInterface::class)) {
-            $syncTransport = new Definition(EnvelopeTransport::class);
+            // 1.28.0 (audit ZKH-I2): the factories return an EnvelopeTransport, a ResolvingEnvelopeTransport or a
+            // NullEnvelopeTransport.
+            $syncTransport = new Definition(EnvelopeTransportInterface::class);
             $syncTransport->setFactory([new Reference(BeaconClientFactory::class), $hasProvider ? 'createResolvingSyncTransport' : 'createSyncTransport']);
             $syncTransport->setArguments([
                 ...($hasProvider

@@ -75,6 +75,8 @@ final class BeaconClientFactory
      * Never throws (1.28.0): disabled, an empty or a malformed DSN gives a {@see NullEnvelopeTransport} that drops the
      * Envelope (a handler that threw would retry every message forever), and `nowo_beacon.dsn_policy` decides whether
      * the empty / malformed DSN is reported (once per process, the reason only).
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createSyncTransport(
         bool $enabled,
@@ -123,6 +125,8 @@ final class BeaconClientFactory
      * } $send Outbound context switches (`send.*`)
      * @param callable(array<string, mixed>): (?array<string, mixed>)|null $beforeSend
      * @param string $transportMode One of `sync`, `async`, `messenger`
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function create(
         bool $enabled,
@@ -182,6 +186,8 @@ final class BeaconClientFactory
      * @param array<string, bool> $send Outbound context switches (`send.*`)
      * @param callable(array<string, mixed>): (?array<string, mixed>)|null $beforeSend
      * @param string $transportMode One of `sync`, `async`, `messenger`
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createResolving(
         BeaconCredentialsResolver $resolver,
@@ -226,6 +232,8 @@ final class BeaconClientFactory
     /**
      * Synchronous transport of the Messenger handler when `nowo_beacon.credentials_provider` is set (1.25): it POSTs with
      * the credentials valid when the message is handled.
+     *
+     * @internal container factory of the bundle's own service definitions (audit ZKH-I1), not a public API
      */
     public function createResolvingSyncTransport(
         BeaconCredentialsResolver $resolver,
