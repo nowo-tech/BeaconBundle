@@ -36,6 +36,7 @@ This bundle is **FrankenPHP worker mode friendly**.
 - Optional automatic HTTP request transactions (`auto_http_transaction`) with sampling (`http_transaction_sample_rate`) and route-name filter (`ignore_routes`)
 - Console command `nowo:beacon:test` to probe DSN connectivity (sync Envelope; `--check-only` available)
 - `nowo_beacon.dsn_policy` (1.28+): a missing or malformed `BEACON_DSN` / `BEACON_WORKER_KEY` never breaks a request; `ignore`, `warn` (one stderr line per process) or `fail` (`nowo:beacon:test --check-only` exits 1, optional non-critical HealthKit `beacon_dsn` probe)
+- `nowo_beacon.metrics` (1.29+, off by default): an OTLP/HTTP protobuf metrics exporter (HTTP request duration, Messenger, Doctrine query count, scheduler, peak memory) plus the `BeaconMetrics` API; bounded series, attribute allowlist, worker-safe. See [CONFIGURATION](docs/CONFIGURATION.md#metrics-exporter-129)
 - `nowo:beacon:self-test` producing **real** failures (uncaught exception / PHP error, PHP warning, captured exception / message, Messenger handler failure) reported by the bundle's own listeners, plus an optional, disabled-by-default JSON endpoint (`self_test.http`) and a public `BeaconSelfTest` service for admin pages
 - Precise timestamps (fractional Unix + ISO-8601 with microseconds)
 - Local FrankenPHP demo covering messages, exceptions, full context, fingerprints, breadcrumbs, user, transactions / N+1, auto HTTP tx, Monolog, Messenger failures, and console errors

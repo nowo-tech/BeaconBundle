@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.29.0](#to-1290)
 - [To 1.28.0](#to-1280)
 - [To 1.27.2](#to-1272)
 - [To 1.27.1](#to-1271)
@@ -109,6 +110,36 @@
 
 ## Unreleased
 
+## To 1.29.0
+
+From **1.28.x**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
+
+No configuration change is required and nothing changes by default: `nowo_beacon.metrics` is **off**. To turn the
+metrics exporter on:
+
+```yaml
+nowo_beacon:
+    metrics:
+        enabled: true
+        # attributes: [plan]   # only the keys you list are accepted by BeaconMetrics; never an identifier of a person
+```
+
+- The exporter sends to the project metrics route of your Beacon (`/api/ingest/v1/{projectId}/otlp/v1/metrics`): it
+  needs a Beacon that serves it, and a working `BEACON_DSN` (or credentials provider). Without a DSN nothing is
+  collected or sent.
+- In a persistent process (FrankenPHP worker, `messenger:consume`) the aggregate is exported every `flush_interval`
+  seconds; in a classic process after every response. If your worker is not detected (`process: auto` looks at
+  `FRANKENPHP_WORKER`), set `metrics.process: persistent`.
+- `Nowo\BeaconBundle\Metrics\BeaconMetrics` is always an injectable service; while metrics are off its methods do nothing, so
+  application code needs no condition.
+- Run `bin/console cache:warmup` (or `cache:clear`) on deploy as usual: a cache warmer writes the route-template map the HTTP instrument reads. Without it, routes are labelled with their name.
+- Exports use a client without retries and a short timeout (`metrics.timeout`, 2 s); after a failure they pause for one `flush_interval`.
+- Doctrine query counting uses a DBAL middleware (`doctrine.middleware` tag) and needs `doctrine/dbal`; switch it off
+  with `metrics.instruments.doctrine: false`.
 ## To 1.28.0
 
 From **1.27.x**:

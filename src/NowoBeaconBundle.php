@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle;
 
 use Nowo\BeaconBundle\DependencyInjection\Compiler\CredentialsProviderPass;
+use Nowo\BeaconBundle\DependencyInjection\Compiler\MetricsHttpClientPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\RecordingFailureSenderPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\ScheduleProviderLocatorPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\TaskDescriptionCommandLoaderPass;
@@ -31,6 +32,7 @@ final class NowoBeaconBundle extends Bundle
 
         $container->addCompilerPass(new ScheduleProviderLocatorPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new RecordingFailureSenderPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
+        $container->addCompilerPass(new MetricsHttpClientPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new CredentialsProviderPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         // After FrameworkBundle's AddConsoleCommandPass (before removing, priority 0) registers console.command_loader.
         $container->addCompilerPass(new TaskDescriptionCommandLoaderPass(), PassConfig::TYPE_BEFORE_REMOVING, -16);

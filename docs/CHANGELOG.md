@@ -88,6 +88,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_beacon.metrics` (off by default): an OTLP/HTTP **protobuf** metrics exporter to the project's metrics route
+  (`/api/ingest/v1/{projectId}/otlp/v1/metrics`, legacy `/api/{projectId}/otlp/v1/metrics` after a 404 / 405), with
+  `X-Beacon-Auth`, delta temporality, at most 512 data points per request, the same TLS / redirect / ingest-path rules
+  as the Envelope transport, and the async client when `transport.mode` is `async` or `messenger`. See
+  [CONFIGURATION.md](CONFIGURATION.md#metrics-exporter-129).
+  - Settings: `enabled`, `flush_interval` (60 s), `process` (`auto` | `persistent` | `classic`), `instruments`,
+    `attributes` (allowlist, empty by default) and `max_series` (500).
+  - Built-in instruments: `http.server.request.duration` histogram (route **template**, method, status class, never the
+    raw path), `db.client.request.query_count` histogram (DBAL middleware, no SQL text kept), Messenger
+    `messenger.message.handled` / `messenger.message.failed` counters and `messenger.message.duration` histogram per
+    message class, `scheduler.run.duration` histogram for scheduled messages, `process.memory.peak` gauge.
+  - Public API `Nowo\BeaconBundle\Metrics\BeaconMetrics::counter()`, `gauge()`, `histogram()` (a no-op while metrics are
+    off). Attributes outside the allowlist are dropped; values are scalars, redacted and cut to 128 characters;
+    beyond `max_series` new series are dropped and counted in `beacon.metrics.dropped`.
+  - Worker-safe: the aggregate is the one intentional cross-request state, bounded by `max_series`, emptied at every
+    export and never touches the host EntityManager; per-request state sits in `ResetInterface` services. Exports run
+    after the response (classic: at every terminate; persistent: by `flush_interval`, at worker stop and at shutdown).
+    A failed export never breaks the application and is logged once per interval with the HTTP status or exception
+    class only.
+  - A recorded export (`tests/Fixtures/Metrics/export-v1.bin`) pins the wire format.
+  - Hardening from audit ZKS: route templates come from a cache-warmer map, never from the route collection at runtime;
+    exports use a client without retries and `metrics.timeout` (default 2 s), and a failed export pauses exports for one
+    `flush_interval` (in memory, or a `cache.app` item in classic processes); a window with nothing measured is not
+    exported just for the memory gauge; Messenger classes are labelled with `get_debug_type()`; a fifth of `max_series`
+    is reserved for application metrics; allowlist keys that look sensitive are refused; the protobuf varint encoder
+    refuses negative values. The warmed route map is written world-readable (a reader that cannot read or parse it
+    falls back to route names), lives in the build directory when the kernel has one, exports bypass a retrying
+    `http_client`, the back-off key is per Beacon target, and the allowlist check reuses Beacon's sensitive-key test.
+- `IngestPaths::otlpUrl()` (OTLP/HTTP URL of a signal).
+
 ## [1.28.0] - 2026-12-15
 
 ### Added

@@ -62,6 +62,16 @@ use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommandClient;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommandPoller;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteRetryCredentials;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
+use Nowo\BeaconBundle\Metrics\BeaconMetrics;
+use Nowo\BeaconBundle\Metrics\DoctrineQueryCountMiddleware;
+use Nowo\BeaconBundle\Metrics\HttpMetricsListener;
+use Nowo\BeaconBundle\Metrics\MessengerMetricsListener;
+use Nowo\BeaconBundle\Metrics\MetricAggregator;
+use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
+use Nowo\BeaconBundle\Metrics\MetricsExporter;
+use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
+use Nowo\BeaconBundle\Metrics\QueryCounter;
+use Nowo\BeaconBundle\Metrics\RouteTemplateWarmer;
 use Nowo\BeaconBundle\Monolog\BeaconMonologHandler;
 use Nowo\BeaconBundle\Routing\BeaconRouteLoader;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
@@ -252,6 +262,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
         if (!$reporting) {
             $this->registerNullClient($container);
+            $this->registerMetrics($container, $config, false, $hasProvider, $serverName, $transportMode);
 
             return;
         }
@@ -281,6 +292,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $syncIngestClient->setFactory([IngestHttpClientFactory::class, 'create']);
         $syncIngestClient->setPublic(false);
         $container->setDefinition('nowo.beacon.ingest_http_client.sync', $syncIngestClient);
+
+        $this->registerMetrics($container, $config, true, $hasProvider, $serverName, $transportMode);
 
         $factory = new Definition(BeaconClientFactory::class, [
             '$parser'              => new Reference(BeaconDsnParser::class),
@@ -482,6 +495,129 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             ]);
             $handler->setPublic(false);
             $container->setDefinition(BeaconMonologHandler::class, $handler);
+        }
+    }
+
+    /**
+     * Registers the metrics exporter (1.29.0). {@see BeaconMetrics} is always a service (a no-op unless
+     * `nowo_beacon.metrics.enabled` and Beacon is configured), so hosts can type-hint it without conditions.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function registerMetrics(ContainerBuilder $container, array $config, bool $reporting, bool $hasProvider, string $serverName, string $transportMode): void
+    {
+        $metrics = $config['metrics'];
+        $enabled = $reporting && (bool) $metrics['enabled'];
+
+        $facade = new Definition(BeaconMetrics::class, [$enabled ? new Reference(MetricAggregator::class) : null]);
+        $facade->setAutowired(false);
+        $facade->setAutoconfigured(false);
+        $facade->setPublic(false);
+        $container->setDefinition(BeaconMetrics::class, $facade);
+        if (!$enabled) {
+            return;
+        }
+
+        $instruments = $metrics['instruments'];
+
+        $aggregator = new Definition(MetricAggregator::class, [
+            '$maxSeries'         => (int) $metrics['max_series'],
+            '$allowedAttributes' => array_values(array_map('strval', $metrics['attributes'])),
+        ]);
+        $aggregator->setPublic(false);
+        $container->setDefinition(MetricAggregator::class, $aggregator);
+
+        $source = new Definition(MetricsDsnSource::class, [
+            '$parser'   => new Reference(BeaconDsnParser::class),
+            '$dsn'      => $config['dsn'] ?? '',
+            '$resolver' => $hasProvider ? new Reference(BeaconCredentialsResolver::class) : null,
+        ]);
+        $source->setPublic(false);
+        $container->setDefinition(MetricsDsnSource::class, $source);
+
+        $async    = $transportMode === 'async' || $transportMode === 'messenger';
+        $resource = [
+            'deployment.environment.name' => (string) $config['environment'],
+            'host.name'                   => $serverName,
+            'telemetry.sdk.name'          => MetricsExporter::SCOPE_NAME,
+            'telemetry.sdk.language'      => 'php',
+        ];
+        if (is_string($config['release'] ?? null) && $config['release'] !== '') {
+            $resource['service.version'] = $config['release'];
+        }
+
+        $exporter = new Definition(MetricsExporter::class, [
+            '$aggregator' => new Reference(MetricAggregator::class),
+            '$dsnSource'  => new Reference(MetricsDsnSource::class),
+            // No retries (the retrying ingest client would hold the worker for seconds against an overloaded Beacon).
+            '$httpClient'         => new Reference('http_client'),
+            '$ingestPaths'        => new Reference(IngestPathResolver::class),
+            '$resourceAttributes' => $resource,
+            '$flushInterval'      => (int) $metrics['flush_interval'],
+            '$recordMemory'       => (bool) $instruments['process_memory'],
+            '$async'              => $async,
+            '$timeout'            => (float) $metrics['timeout'],
+            '$verifyPeer'         => (bool) $config['verify_peer'],
+            '$logger'             => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            '$backoffCache'       => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+        ]);
+        $exporter->setPublic(false);
+        $container->setDefinition(MetricsExporter::class, $exporter);
+
+        $flush = new Definition(MetricsFlushListener::class, [
+            '$exporter' => new Reference(MetricsExporter::class),
+            '$process'  => (string) $metrics['process'],
+        ]);
+        $flush->addTag('kernel.event_subscriber');
+        $flush->setPublic(false);
+        $container->setDefinition(MetricsFlushListener::class, $flush);
+
+        $queries = null;
+        if ((bool) $instruments['http_server'] && (bool) $instruments['doctrine'] && interface_exists(Middleware::class)) {
+            $queries = new Definition(QueryCounter::class);
+            $queries->addTag('kernel.reset', ['method' => 'reset']);
+            $queries->setPublic(false);
+            $container->setDefinition(QueryCounter::class, $queries);
+
+            $middleware = new Definition(DoctrineQueryCountMiddleware::class, ['$counter' => new Reference(QueryCounter::class)]);
+            $middleware->addTag('doctrine.middleware');
+            $middleware->setPublic(false);
+            $container->setDefinition(DoctrineQueryCountMiddleware::class, $middleware);
+        }
+
+        // Read-only build directory when the kernel has one (Symfony 6.4+), the cache directory otherwise.
+        $routeMapFile = ($container->hasParameter('kernel.build_dir') ? '%kernel.build_dir%/' : '%kernel.cache_dir%/') . RouteTemplateWarmer::FILE;
+        if ((bool) $instruments['http_server']) {
+            $http = new Definition(HttpMetricsListener::class, [
+                '$aggregator'   => new Reference(MetricAggregator::class),
+                '$routeMapFile' => $routeMapFile,
+                '$queries'      => $queries instanceof Definition ? new Reference(QueryCounter::class) : null,
+                '$ignorePaths'  => $config['ignore_paths'],
+            ]);
+            $http->addTag('kernel.event_subscriber');
+            $http->addTag('kernel.reset', ['method' => 'reset']);
+            $http->setPublic(false);
+            $container->setDefinition(HttpMetricsListener::class, $http);
+
+            $warmer = new Definition(RouteTemplateWarmer::class, [
+                '$router' => new Reference('router', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                '$file'   => $routeMapFile,
+            ]);
+            $warmer->addTag('kernel.cache_warmer');
+            $warmer->setPublic(false);
+            $container->setDefinition(RouteTemplateWarmer::class, $warmer);
+        }
+
+        if (((bool) $instruments['messenger'] || (bool) $instruments['scheduler']) && class_exists(WorkerMessageFailedEvent::class)) {
+            $messenger = new Definition(MessengerMetricsListener::class, [
+                '$aggregator' => new Reference(MetricAggregator::class),
+                '$messenger'  => (bool) $instruments['messenger'],
+                '$scheduler'  => (bool) $instruments['scheduler'],
+            ]);
+            $messenger->addTag('kernel.event_subscriber');
+            $messenger->addTag('kernel.reset', ['method' => 'reset']);
+            $messenger->setPublic(false);
+            $container->setDefinition(MessengerMetricsListener::class, $messenger);
         }
     }
 

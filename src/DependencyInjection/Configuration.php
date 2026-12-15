@@ -8,6 +8,7 @@ use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommand;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
+use Nowo\BeaconBundle\Support\SensitiveValueRedactor;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
@@ -43,6 +44,7 @@ final class Configuration implements ConfigurationInterface
         $this->addSchedulerToInstrumentationSections($rootNode);
         $this->addMonologHandlerToSelfTestSections($rootNode);
         $this->addSendSection($rootNode);
+        $this->addMetricsSection($rootNode);
         $rootNode
             ->validate()
                 // 1.25: a credentials provider may supply the worker key at runtime.
@@ -594,6 +596,73 @@ final class Configuration implements ConfigurationInterface
                         ->booleanNode('stack_vars')
                             ->info('Attach function argument summaries as frame vars (Sentry-compatible). May include PII; disabled by default. Requires send.stacktrace.')
                             ->defaultFalse()
+                        ->end()
+                    ->end()
+                ->end()
+            ->end();
+    }
+
+    /**
+     * Adds the `metrics` section (1.29.0): the OTLP metrics exporter, off by default.
+     */
+    private function addMetricsSection(ArrayNodeDefinition $rootNode): void
+    {
+        $rootNode
+            ->children()
+                ->arrayNode('metrics')
+                    ->info('1.29.0: OTLP/HTTP protobuf metrics exporter (delta temporality) to the project metrics route. Off by default. Aggregated in process, flushed by time, on terminate (classic) or on worker shutdown.')
+                    ->addDefaultsIfNotSet()
+                    ->children()
+                        ->booleanNode('enabled')
+                            ->info('Collect and export metrics. Needs a working DSN; otherwise nothing is collected or sent.')
+                            ->defaultFalse()
+                        ->end()
+                        ->integerNode('flush_interval')
+                            ->info('Seconds between exports in a persistent process (FrankenPHP worker, Messenger worker).')
+                            ->defaultValue(60)
+                            ->min(1)
+                            ->max(3600)
+                        ->end()
+                        ->enumNode('process')
+                            ->info('auto = detect a FrankenPHP worker (flush by interval) or a classic process (flush on every terminate); persistent / classic force one of them.')
+                            ->values(['auto', 'persistent', 'classic'])
+                            ->defaultValue('auto')
+                        ->end()
+                        ->arrayNode('instruments')
+                            ->info('Built-in instruments.')
+                            ->addDefaultsIfNotSet()
+                            ->children()
+                                ->booleanNode('http_server')->info('http.server.request.duration histogram (route template, method, status class) and the Doctrine query count per request.')->defaultTrue()->end()
+                                ->booleanNode('messenger')->info('Messenger handled / failed counters and duration per message class.')->defaultTrue()->end()
+                                ->booleanNode('doctrine')->info('db.client.request.query_count histogram (needs doctrine/dbal and http_server).')->defaultTrue()->end()
+                                ->booleanNode('process_memory')->info('process.memory.peak gauge at every export.')->defaultTrue()->end()
+                                ->booleanNode('scheduler')->info('scheduler.run.duration histogram for scheduled messages (needs symfony/scheduler and messenger).')->defaultTrue()->end()
+                            ->end()
+                        ->end()
+                        ->arrayNode('attributes')
+                            ->info('Allowlist of attribute keys accepted by BeaconMetrics::counter() / gauge() / histogram(); every other key is dropped. Never list identifiers of people (email, user id, IP, token).')
+                            ->scalarPrototype()
+                                ->validate()
+                                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-z][a-z0-9_.]{0,63}$/', $v) !== 1)
+                                    ->thenInvalid('Each nowo_beacon.metrics.attributes entry must match [a-z][a-z0-9_.]{0,63}.')
+                                ->end()
+                                ->validate()
+                                    ->ifTrue(static fn (string $v): bool => SensitiveValueRedactor::isSensitiveKey($v))
+                                    ->thenInvalid('A nowo_beacon.metrics.attributes key must not look sensitive (the same keys Beacon redacts elsewhere: token, password, secret, authorization, cookie, dsn, …).')
+                                ->end()
+                            ->end()
+                            ->defaultValue([])
+                        ->end()
+                        ->floatNode('timeout')
+                            ->info('Seconds an export may take (connect + transfer). Short on purpose: the export never retries and a failed one pauses exports for one flush_interval.')
+                            ->defaultValue(2.0)
+                            ->min(0.1)
+                        ->end()
+                        ->integerNode('max_series')
+                            ->info('Upper bound of distinct (name, attributes) series kept between two exports; excess is dropped and counted in beacon.metrics.dropped.')
+                            ->defaultValue(500)
+                            ->min(1)
+                            ->max(10000)
                         ->end()
                     ->end()
                 ->end()
