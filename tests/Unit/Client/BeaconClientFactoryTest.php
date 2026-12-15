@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Unit\Client;
 
-use InvalidArgumentException;
 use Nowo\BeaconBundle\Client\BeaconClient;
 use Nowo\BeaconBundle\Client\BeaconClientFactory;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
@@ -13,6 +12,7 @@ use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\AsyncEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\MessengerEnvelopeTransport;
+use Nowo\BeaconBundle\Envelope\NullEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\PendingTransportRegistry;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -105,12 +105,11 @@ final class BeaconClientFactoryTest extends TestCase
         self::assertSame('https://beacon.example.com/api/5/envelope/', $transport->getDsn()->getEnvelopeUrl());
     }
 
-    public function testCreateSyncTransportRequiresEnabledDsn(): void
+    public function testCreateSyncTransportIsANoOpWhenDisabled(): void
     {
         $factory = new BeaconClientFactory(new BeaconDsnParser(), new MockHttpClient());
 
-        $this->expectException(InvalidArgumentException::class);
-        $factory->createSyncTransport(false, 'https://pubkey:secret@beacon.example.com/5');
+        self::assertInstanceOf(NullEnvelopeTransport::class, $factory->createSyncTransport(false, 'https://pubkey:secret@beacon.example.com/5'));
     }
 
     public function testCreateWithAsyncTransportRegistersPending(): void

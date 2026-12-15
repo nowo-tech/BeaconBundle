@@ -126,7 +126,12 @@ No configuration change is required. Behaviour changes:
   use `on_invalid: fail` and gate the deploy with `nowo:beacon:test --check-only`.
 - An empty DSN stays silent by default (`on_missing: ignore`), as before.
 - `nowo:beacon:test --check-only` exits **0** for a missing or invalid DSN unless the policy for that case is `fail`
-  (in 1.27.x it exited 1). A deploy script that used it as a gate must set the policy to `fail`.
+  (in 1.27.x it exited 1). If your deploy relied on exit 1, keep that behaviour with one line of configuration:
+  `nowo_beacon: { dsn_policy: { on_missing: fail, on_invalid: fail } }`.
+- In `transport.mode: messenger`, the worker's handler no longer throws for an empty or malformed DSN: it drops the
+  Envelope (`NullEnvelopeTransport`) and reports per the policy. `BeaconClientFactory::createSyncTransport()` now
+  declares `EnvelopeTransportInterface` as its return type; code that called it directly and used
+  `EnvelopeTransport`-only methods must check the type.
 - With `messenger.remote_retry.enabled`, `--check-only` also checks `BEACON_WORKER_KEY` under the same policy.
 
 Recommended setup (core-nowo):
@@ -157,8 +162,9 @@ and in the production deploy, after the cache warm-up:
 php bin/console nowo:beacon:test --check-only --env=prod   # exits 1 when a policy says fail
 ```
 
-If `nowo-tech/health-kit-bundle` is installed, the `beacon_dsn` probe joins the `ready` group: with `fail`, a missing
-or malformed value makes `/health/ready` answer 503 (the instance gets no traffic, the request itself never breaks).
+If `nowo-tech/health-kit-bundle` is installed, the non-critical `beacon_dsn` probe joins the `ready` group. A missing
+or malformed value reports `degraded` (never `error`), so `/health/ready` keeps answering 200 and the instance stays
+in traffic; the deploy gate is `--check-only`.
 
 ## To 1.27.2
 

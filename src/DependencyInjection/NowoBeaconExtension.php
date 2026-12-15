@@ -980,7 +980,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
      * Registers `nowo_beacon.dsn_policy` (1.28.0): the policy, the once-per-process reporter (shared by the client
      * factory, the credentials resolver and remote-retry credentials; never reset, see {@see DsnPolicyReporter}), the
      * on-demand checker of `nowo:beacon:test --check-only` and, when nowo-tech/health-kit-bundle is installed, the
-     * `beacon_dsn` probe.
+     * non-critical `beacon_dsn` probe (degraded at worst: it never takes the instance out of traffic).
      *
      * @param array<string, mixed> $config
      */
@@ -1022,7 +1022,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $probe->setAutowired(false);
             $probe->setAutoconfigured(false);
             $probe->setPublic(false);
-            $probe->addTag(self::HEALTH_KIT_PROBE_TAG, ['name' => BeaconDsnProbe::NAME, 'groups' => ['ready'], 'critical' => true]);
+            $probe->addTag(self::HEALTH_KIT_PROBE_TAG, ['name' => BeaconDsnProbe::NAME, 'groups' => ['ready'], 'critical' => false]);
             $container->setDefinition(BeaconDsnProbe::class, $probe);
         }
     }

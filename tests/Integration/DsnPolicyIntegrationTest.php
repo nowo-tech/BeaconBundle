@@ -168,7 +168,7 @@ final class DsnPolicyIntegrationTest extends TestCase
         self::assertSame([], $container->getDefinition(DsnPolicyReporter::class)->getTags(), 'never reset per request');
 
         self::assertSame(
-            [NowoBeaconExtension::HEALTH_KIT_PROBE_TAG => [['name' => BeaconDsnProbe::NAME, 'groups' => ['ready'], 'critical' => true]]],
+            [NowoBeaconExtension::HEALTH_KIT_PROBE_TAG => [['name' => BeaconDsnProbe::NAME, 'groups' => ['ready'], 'critical' => false]]],
             $container->getDefinition(BeaconDsnProbe::class)->getTags(),
         );
     }

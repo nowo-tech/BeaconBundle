@@ -123,12 +123,10 @@ final class DsnPolicyMatrixTest extends TestCase
         self::assertStringContainsString('is ' . $state, $display);
 
         $probe = (new BeaconDsnProbe($checker))->check(1.0);
-        self::assertSame(match ($action) {
-            DsnPolicy::FAIL => HealthStatus::Error,
-            DsnPolicy::WARN => HealthStatus::Degraded,
-            default         => HealthStatus::Ok,
-        }, $probe->status);
+        // Never error (owner 2026-12-15): degraded at worst, the action is in the data.
+        self::assertSame($action === DsnPolicy::IGNORE ? HealthStatus::Ok : HealthStatus::Degraded, $probe->status);
         self::assertSame($state, $probe->data[$subject]);
+        self::assertSame($action, $probe->data[$subject . '_action']);
 
         $everything = implode("\n", $this->lines) . $display . $probe->message . print_r($probe->data, true) . print_r($checks, true) . print_r($checker, true);
         self::assertStringNotContainsString(self::SECRET_PART, $everything);

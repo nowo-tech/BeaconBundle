@@ -283,7 +283,7 @@ throws:
 |---|---|---|---|
 | `ignore` | silent | note, exit 0 | `ok` |
 | `warn` | one line per process: `[nowo_beacon] warning: …` | warning, exit 0 | `degraded` |
-| `fail` | one line per process: `[nowo_beacon] error: …` | error, **exit 1** | `error` (critical: `/health/ready` answers 503) |
+| `fail` | one line per process: `[nowo_beacon] error: …` | error, **exit 1** | `degraded` (never `error`) |
 
 - **What counts as invalid**: a DSN refused by the parser (see [DSN format](#dsn-format)); a worker key that is not `bwk_`
   followed by at least 43 base64url characters (`WorkerKey::isValid()`); with a provider, a provider value that was
@@ -302,8 +302,18 @@ throws:
 - **Compile time**: a literal (non-`%env()%`) malformed DSN or worker key still fails container compilation, and
   `remote_retry.enabled` without any worker key source is still refused by the configuration.
 - **`nowo_beacon.enabled: false`**: no policy applies; `--check-only` behaves as before.
-- The HealthKit probe is registered only when `nowo-tech/health-kit-bundle` is installed (group `ready`, critical, name
-  `beacon_dsn`); its data holds the states (`dsn`, `worker_key` → `ok` | `missing` | `invalid`), its message the reasons.
+- **Literal empty `dsn: ''`** (no `%env()%`): the null client is wired at compile time, so no runtime line is written;
+  `--check-only` and the HealthKit probe still report it per `on_missing`.
+- **Provider mode**: when the credentials provider supplies a valid DSN, it wins and nothing is reported, even if the
+  configured `BEACON_DSN` fallback is malformed (it is not used).
+- **Messenger transport** (`transport.mode: messenger`): the worker's synchronous transport follows the same policy; with
+  an empty or malformed DSN the handler drops each Envelope (`NullEnvelopeTransport`) instead of throwing, so messages are
+  not retried forever nor sent to the failure transport.
+- The HealthKit probe is registered only when `nowo-tech/health-kit-bundle` is installed (name `beacon_dsn`, group
+  `ready`, **non-critical**). It reports `degraded` at worst, never `error`: a monitoring misconfiguration must never take
+  the instance out of traffic (owner decision 2026-12-15); the gate for `fail` is `--check-only`. Its data holds the
+  states (`dsn`, `worker_key` → `ok` | `missing` | `invalid`) and actions (`dsn_action`, `worker_key_action`), its
+  message the reasons.
 
 Recommended setup (production gates the deploy, development stays quiet):
 

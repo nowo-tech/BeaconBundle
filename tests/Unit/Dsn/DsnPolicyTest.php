@@ -286,11 +286,11 @@ final class DsnPolicyTest extends TestCase
         $ok = (new BeaconDsnProbe(new DsnPolicyChecker(new DsnPolicy(), new BeaconDsnParser(), true, F::CONFIG_DSN, true, F::CONFIG_KEY)))->check(1.0);
         self::assertSame(HealthStatus::Ok, $ok->status);
         self::assertNull($ok->message);
-        self::assertSame(['dsn' => 'ok', 'worker_key' => 'ok'], $ok->data);
+        self::assertSame(['dsn' => 'ok', 'dsn_action' => 'ignore', 'worker_key' => 'ok', 'worker_key_action' => 'ignore'], $ok->data);
 
         $mixed = (new BeaconDsnProbe(new DsnPolicyChecker(new DsnPolicy(DsnPolicy::WARN, DsnPolicy::FAIL), new BeaconDsnParser(), true, 'nonsense', true, '')))->check(1.0);
-        self::assertSame(HealthStatus::Error, $mixed->status);
-        self::assertSame(['dsn' => 'invalid', 'worker_key' => 'missing'], $mixed->data);
+        self::assertSame(HealthStatus::Degraded, $mixed->status, 'never error');
+        self::assertSame(['dsn' => 'invalid', 'dsn_action' => 'fail', 'worker_key' => 'missing', 'worker_key_action' => 'warn'], $mixed->data);
         self::assertStringContainsString('is invalid', (string) $mixed->message);
         self::assertStringContainsString('is missing', (string) $mixed->message);
     }

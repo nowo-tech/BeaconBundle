@@ -96,11 +96,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `warn` writes one line per process and per problem with `error_log()` (stderr for the CLI and FrankenPHP), never
     through the PSR logger (the Beacon Monolog handler would loop). The line names the value and the reason, never the
     DSN or the key.
-  - `fail` writes the same line at error level, makes `nowo:beacon:test --check-only` exit 1 (deploy / CI gate) and the
-    HealthKit probe report an error. It never aborts the kernel or a request.
+  - `fail` writes the same line at error level and makes `nowo:beacon:test --check-only` exit 1 (the deploy / CI gate).
+    It never aborts the kernel or a request, and never takes the instance out of traffic.
 - `nowo:beacon:test --check-only` applies the policy and also checks the worker key when `remote_retry` is enabled.
-- HealthKit probe `beacon_dsn` (group `ready`, critical), registered when `nowo-tech/health-kit-bundle` is installed:
-  `ok` (valid, or problem with `ignore`), `degraded` (`warn`), `error` (`fail`). Its data holds the states only.
+- HealthKit probe `beacon_dsn` (group `ready`, **non-critical**), registered when `nowo-tech/health-kit-bundle` is
+  installed: `ok` (valid, or problem with `ignore`), `degraded` (`warn` or `fail`, never `error`: a monitoring
+  misconfiguration must not make `/health/ready` answer 503). Its data holds the states and actions only.
+- `Envelope\NullEnvelopeTransport`: drops Envelopes (`send()` returns false, `getDsn()` throws `LogicException`).
 - `Dsn\DsnPolicy`, `Dsn\DsnCheck`, `Dsn\DsnPolicyReporter`, `Dsn\DsnPolicyChecker`, `Bridge\HealthKit\BeaconDsnProbe`;
   `ResolvedBeaconCredentials::dsnState()` / `workerKeyState()` (`ok` | `missing` | `invalid`).
 
@@ -111,6 +113,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the error / console / Messenger listeners and the Monolog handler. It now returns a `NullBeaconClient` and reports per
   `dsn_policy.on_invalid` (default: one warning). Static and `credentials_provider` modes behave the same. A literal
   (non-env) malformed DSN still fails container compilation, as does a literal malformed worker key.
+- `BeaconClientFactory::createSyncTransport()` (the Messenger handler's transport in `transport.mode: messenger`) no
+  longer throws for a disabled, empty or malformed DSN: it returns a `NullEnvelopeTransport` and reports per
+  `dsn_policy`, so a worker never retries every `SendBeaconEnvelopeMessage` forever. Its declared return type widens from
+  `EnvelopeTransport` to `EnvelopeTransportInterface` (it is a container factory; the bundle never called
+  `EnvelopeTransport`-only methods on it).
 - `nowo:beacon:test --check-only` exits 0 for a missing or invalid DSN unless the policy for it is `fail` (it exited 1).
   Without `--check-only` (a real test send) a missing or invalid DSN still exits 1.
 - DSN parse reasons in `nowo:beacon:test`, the credentials resolver problems / warnings and the remote-retry problem
