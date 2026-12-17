@@ -1,7 +1,7 @@
 # Baseline specification — Beacon Bundle
 
-**Last audited:** 2026-11-01  
-**Aligned with:** public API / config through **v1.19.x** (Messenger observability, deploy markers, self-test, Scheduler check-ins, Messenger remote retry, ingest retries, bounded synchronous `Retry-After`)
+**Last audited:** 2026-12-17  
+**Aligned with:** public API / config through **v1.29.x** (DSN policy and HealthKit probe 1.28, OTLP metrics 1.29; earlier: Messenger observability, deploy markers, self-test, Scheduler check-ins, Messenger remote retry, ingest retries, bounded synchronous `Retry-After`)
 
 ## Summary
 
@@ -148,11 +148,25 @@ Integrator-facing docs (all **English**): [`README.md`](../../README.md), [`docs
 | FR-ING-001 | `ingest_paths` (`auto` default, `versioned`, `legacy`) selects the versioned `/api/ingest/v1/…` or the legacy ingest paths |
 | FR-ING-002 | In `auto` mode a 404 / 405 on the versioned path retries once on the legacy path and the answer is remembered per Beacon target (bounded); logs name the URL actually used |
 
+### DSN policy and metrics
+
+| ID | Requirement |
+|----|-------------|
+| FR-POL-001 | `dsn_policy` (`ignore` default, `warn`, `fail`) decides what happens when `BEACON_DSN` or the worker key is missing or malformed at runtime; Beacon stays off for that value and `NullEnvelopeTransport` drops Envelopes without throwing (1.28) |
+| FR-POL-002 | `DsnPolicyChecker` evaluates the policy on demand (effective credentials when a provider exists); `DsnCheck` carries only redacted reasons, never the value |
+| FR-POL-003 | `DsnPolicyReporter` writes the `warn` / `fail` message once per process and problem through `error_log()`, never the PSR logger |
+| FR-POL-004 | With health-kit-bundle installed the `beacon_dsn` probe reports `ok` or `degraded` from the policy; `nowo:beacon:test --check-only` exits non-zero on `fail` |
+| FR-MET-001 | `BeaconMetrics` records nothing unless `metrics.enabled` and Beacon is configured; attributes are limited to the `metrics.attributes` allowlist, values are scalars cut to 128 characters (1.29) |
+| FR-MET-002 | The aggregator is bounded: `max_series` distinct series, capped attributes and histogram buckets; excess is dropped and counted in `beacon.metrics.dropped` |
+| FR-MET-003 | Aggregated metrics are flushed at terminate in classic processes and by `flush_interval` or shutdown in persistent processes; the aggregator is drained at every export (REQ-RUNTIME-002) |
+| FR-MET-004 | Export is OTLP/HTTP protobuf (delta temporality) with the Envelope auth header and TLS settings; the exporter never retries (undecorated HTTP client) and never throws into the host |
+| FR-MET-005 | Built-in instruments (HTTP duration, query count, Messenger and Scheduler metrics) use bounded attributes: route template, standard method, status class, message class; no request data or SQL text |
+
 ## Success criteria
 
 | ID | Criterion |
 |----|-----------|
-| SC-001 | Every production file under `src/` is mapped in [`code-inventory.md`](code-inventory.md): **126/126** (118 PHP + `services.yaml` + 7 translation catalogues), no placeholder IDs |
+| SC-001 | Every production file under `src/` is mapped in [`code-inventory.md`](code-inventory.md): **146/146** (138 PHP + `services.yaml` + 7 translation catalogues), no placeholder IDs |
 | SC-002 | PHPUnit line coverage of `src/` is **100%** (`make test-coverage-100`) on the CI matrix (PHP 8.2–8.5 × Symfony 7.4 / 8.x) |
 | SC-003 | PHPStan, PHP-CS-Fixer, Rector (dry run) and Igor report no errors |
 | SC-004 | Envelope shapes match the golden fixtures in `tests/Contract/fixtures/envelope/` (`make check-envelope-goldens` against Symfony Beacon) |
