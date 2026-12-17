@@ -1,7 +1,7 @@
 # Code inventory — baseline (100% of production `src/`)
 
-**Last audited:** 2026-11-27 (126/126 re-verified)  
-**Aligned with:** **v1.25.x** (credentials provider and rotation 1.25, versioned ingest paths 1.23, Messenger / console worker boundaries 1.24, Messenger observability `specs/004`, deploy markers `specs/005`, self-test `specs/006`, Scheduler check-ins `specs/007`, Messenger remote retry `specs/008`, ingest retries `FR-TR-003`)
+**Last audited:** 2026-12-17 (146/146 re-verified)  
+**Aligned with:** **v1.29.x** (DSN policy and HealthKit probe 1.28, OTLP metrics 1.29; earlier: credentials provider and rotation 1.25, versioned ingest paths 1.23, Messenger / console worker boundaries 1.24, Messenger observability `specs/004`, deploy markers `specs/005`, self-test `specs/006`, Scheduler check-ins `specs/007`, Messenger remote retry `specs/008`, ingest retries `FR-TR-003`)
 
 Every production PHP unit under `src/` is listed. Demos are out of scope.
 
@@ -19,13 +19,18 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 | `src/DependencyInjection/NowoBeaconExtension.php` | DI wiring, Monolog prepend, enable/disable, transports, instrumentation, connection test command | FR-DI-001/002, FR-CL-004, FR-MO-001, FR-LI-*, FR-TR-002, FR-INS-001, FR-CMD-001 |
 | `src/Resources/config/services.yaml` | Shared service defaults | — |
 
-### DSN (3)
+### DSN and DSN policy (1.28) (8)
 
 | Path | Role | FR / notes |
 |------|------|------------|
 | `src/Dsn/BeaconDsn.php` | DSN value object wrapping beacon-php `Dsn` (composition since 1.27; secret in `SensitiveParameterValue`, not serializable) | FR-DSN-003, FR-SEC-001, FR-SDK-002 |
 | `src/Dsn/BeaconDsnParser.php` | Parse/validate DSN | FR-DSN-001/002 |
 | `src/Dsn/InvalidBeaconDsnException.php` | Parse errors (`InvalidArgumentException` + beacon-php `BeaconExceptionInterface` since 1.27; core exception as previous) | FR-DSN-002, FR-SDK-002 |
+| `src/Dsn/DsnPolicy.php` | `nowo_beacon.dsn_policy` enum (`ignore`, `warn`, `fail`) for a missing or malformed DSN / worker key | FR-POL-001 |
+| `src/Dsn/DsnCheck.php` | Redacted outcome of one policy check (subject, state, action, reason); never holds the value | FR-POL-002 |
+| `src/Dsn/DsnPolicyChecker.php` | On-demand evaluation for `nowo:beacon:test --check-only` and the HealthKit probe; values kept in `SensitiveParameterValue` | FR-POL-002 |
+| `src/Dsn/DsnPolicyReporter.php` | Once-per-process `warn` / `fail` message through `error_log()` (never the PSR logger) | FR-POL-003 |
+| `src/Bridge/HealthKit/BeaconDsnProbe.php` | HealthKit probe `beacon_dsn` (only when health-kit-bundle is installed): `ok` / `degraded` by policy | FR-POL-004 |
 
 ### Client API (11)
 
@@ -43,7 +48,7 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 | `src/Breadcrumb/BreadcrumbBuffer.php` | Deprecated (1.27) wrapper of beacon-php `BreadcrumbBuffer`, the request-scoped service (`kernel.reset`) | FR-CL-005, FR-SDK-002 |
 | `src/Scope/Scope.php` | Deprecated (1.27) wrapper of beacon-php `Scope`, the request-scoped tags / user / extras service (`kernel.reset`) | FR-SCOPE-001, FR-CL-007, FR-SDK-002 |
 
-### Envelope and transports (15)
+### Envelope and transports (16)
 
 | Path | Role | FR / notes |
 |------|------|------------|
@@ -62,6 +67,7 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 | `src/Envelope/PendingTransportRegistry.php` | Tracks flushable transports | FR-TR-002 |
 | `src/Envelope/SendBeaconEnvelopeMessage.php` | Messenger message | FR-TR-002 |
 | `src/Envelope/SendBeaconEnvelopeMessageHandler.php` | Messenger handler | FR-TR-002 |
+| `src/Envelope/NullEnvelopeTransport.php` | Transport without a usable DSN (1.28): drops the Envelope, returns false, never throws in the worker | FR-POL-001, FR-TR-001 |
 
 ### Context and redaction (9)
 
@@ -206,6 +212,25 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 |------|------|------------|
 | `src/Worker/UnitOfWorkFrames.php` | Outermost request / message / command tracking for the scope reset listener | FR-WK-007 |
 
+### Metrics (1.29) (14)
+
+| Path | Role | FR / notes |
+|------|------|------------|
+| `src/Metrics/BeaconMetrics.php` | Public metrics API (counter, gauge, histogram) with attribute allowlist and series cap | FR-MET-001, FR-MET-002 |
+| `src/Metrics/MetricAggregator.php` | Bounded in-process aggregation between exports (delta temporality), drained at every export | FR-MET-002, FR-MET-003 |
+| `src/Metrics/MetricPoint.php` | One aggregated series of an export window (internal) | FR-MET-002 |
+| `src/Metrics/MetricSnapshot.php` | Series, dropped count and window of one export (internal) | FR-MET-002 |
+| `src/Metrics/MetricsExporter.php` | OTLP/HTTP protobuf export with the Envelope auth header, TLS and ingest path negotiation; sync or async | FR-MET-004 |
+| `src/Metrics/OtlpMetricsEncoder.php` | Hand-written OTLP `ExportMetricsServiceRequest` protobuf encoder | FR-MET-004 |
+| `src/Metrics/MetricsDsnSource.php` | DSN the exporter posts to (credentials resolver first); never throws (internal) | FR-MET-004, FR-CRD-002 |
+| `src/Metrics/MetricsFlushListener.php` | Decides when the exporter runs: terminate in classic processes, `flush_interval` and shutdown in workers | FR-MET-003 |
+| `src/Metrics/HttpMetricsListener.php` | `http.server.request.duration` and `db.client.request.query_count` per main request, route template only | FR-MET-005 |
+| `src/Metrics/MessengerMetricsListener.php` | Messenger handled / failed / duration and `scheduler.run.duration` per message class | FR-MET-005 |
+| `src/Metrics/DoctrineQueryCountMiddleware.php` | DBAL middleware counting statements (never SQL text) | FR-MET-005 |
+| `src/Metrics/QueryCounter.php` | Statements of the current unit of work, reset by `kernel.reset` (internal) | FR-MET-005 |
+| `src/Metrics/RouteTemplateWarmer.php` | Dumps route name to path template at cache warm-up | FR-MET-005 |
+| `src/DependencyInjection/Compiler/MetricsHttpClientPass.php` | Picks the undecorated `http_client.transport` when `retry_failed` decorates `http_client` | FR-MET-004 |
+
 ### Translations (1.25, 1.27) (7)
 
 | Path | Role | FR / notes |
@@ -222,9 +247,9 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 
 | Metric | Value |
 |--------|-------|
-| PHP production files (`find src -name '*.php' \| wc -l`) | 118 |
+| PHP production files (`find src -name '*.php' \| wc -l`) | 138 |
 | Other production files (`services.yaml` + 7 translation catalogues) | 8 |
-| **Total production sources** (`find src -type f \| wc -l`) | **126** |
-| Rows mapped in this inventory | **126** |
+| **Total production sources** (`find src -type f \| wc -l`) | **146** |
+| Rows mapped in this inventory | **146** |
 | Unmapped files | 0 (no placeholder IDs) |
 | Success criteria in `spec.md` | SC-001 … SC-007 |
