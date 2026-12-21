@@ -90,7 +90,8 @@ A bundle that is safe under **B** is safe under **A** and under classic mode / P
 | `Context\SecurityUserContextProvider` | yes | none; reads the token per call | ✅ | ✅ |
 | `Usage\UsageAggregator` (1.30, opt-in `usage`) | yes | counts per (UTC hour, route) and raw 32-byte people tokens — the intentional cross-request aggregate, bounded (2 000 entries, 500 an hour, 20 000 tokens), emptied at every export; deliberately **not** `kernel.reset`; never an identifier | ✅ | ✅ |
 | `Usage\UsageExporter` (1.30, opt-in) | yes | outbox (batches of one window waiting for an answer), pause deadline, flush timer, log throttle (≤ 32 reasons) — process-level by design, no request or user data | ✅ | ✅ |
-| `Usage\UsageListener`, `Usage\UsageKey` (1.30, opt-in) | yes | listener: none (readonly); key: the once-per-process key check result | ✅ | ✅ |
+| `Usage\UsageListener`, `Usage\UsageKey` (1.30, opt-in) | yes | listener: none (readonly); key: the once-per-process key check result and the derived token key of the current Beacon project and month (configuration, no request data) | ✅ | ✅ |
+| `Usage\Spool\*` (1.30, opt-in, classic processes only) | yes | the lock handle / flag of the current flush, released in the same terminate; the directory check (once per process). A persistent process never calls the store | ✅ | ✅ |
 | `Dsn\BeaconDsnParser`, `Connection\BeaconConnectionTester`, `Command\TestConnectionCommand` | yes | none (`readonly`); tester / command are CLI oriented | ✅ | ✅ |
 
 Value objects (`BeaconDsn`, `SendOptions`, `TransportResult`, `ConnectionTestResult`, `SendBeaconEnvelopeMessage`, `BeaconTraceStamp`) are immutable and created per call or at build time.
@@ -180,7 +181,8 @@ Good patterns observed: every request-scoped service implements `ResetInterface`
   counts and HMAC tokens, never a user identifier, and is bounded. The listener keeps nothing between `kernel.response`
   and the next request (all readonly). The export runs in `kernel.terminate` after the response, once per
   `flush_interval`, and at worker shutdown. The security token storage is reset by Symfony as usual; the bundle keeps
-  no reference to a user.
+  no reference to a user. Once the listener has seen `armShutdown()` / `flushIfDue()` (a persistent process), the
+  exporter never uses the classic shared store.
 - **Status:** Compatible with scenario B. Tests: `UsageIntegrationTest::testWorkerKeepsOnlyTheAggregateBetweenRequestsAndFlushesAtShutdown`
   (persistent process, `kernel.reset` between requests keeps only the aggregate, one batch at shutdown),
   `UsageAggregatorTest::testMemoryStaysBoundedUnderAnyTraffic` (100 000 observations on a full aggregate grow memory by

@@ -52,26 +52,36 @@ As an operator, usage never slows a response, never grows without bound and neve
 2. **Given** any traffic, **Then** the aggregate holds at most 2 000 (route, hour) entries, 500 per hour and 20 000 tokens;
    the excess is counted in `dropped.requests` / `dropped.tokens`.
 3. **Given** a 429, 5xx or network error, **Then** the batch is kept with the same id and sent once at the next allowed
-   flush; never a retry loop. 401 / 404 stop sending for a day, 403 for an hour, 413 splits, 400 / 422 drop.
+   flush; never a retry loop. 401 / 403 drop and pause one hour, 404 / 405 a day, 413 / 422 / 400 drop (never retried
+   or split), 429 `Retry-After` or 5 min, 5xx back-off over 3 attempts.
 4. **Given** several workers or servers, **Then** each sends its own batches (own ids); only the pause is shared (cache).
 
 ## Requirements *(mandatory)*
 
-- **FR-USE-001**: Configuration `nowo_beacon.usage` (`enabled`, `people`, `key`, `person_filter`, `flush_interval`,
-  `process`, `timeout`, `max_routes`, `max_people`), all off / safe by default.
+- **FR-USE-001**: Configuration `nowo_beacon.usage` (`enabled`, `people`, `key`, `token_period`, `person_filter`,
+  `flush_interval`, `min_interval`, `shared_store`, `spool_dir`, `process`, `timeout`, `max_routes`, `max_people`), all
+  off / safe by default; a key left in place with usage or people off still builds (ZOP-L1).
 - **FR-USE-002**: `UsageListener` counts main requests on `kernel.response` (priority -1050); route name (never a path),
   `(unmatched)` without a route, `(invalid-route-name)` for names Beacon would refuse.
 - **FR-USE-003**: Person = authenticated token user, not `NullToken`, not `SwitchUserToken`, not a token with the
   `nowo.authentication_pending` attribute or a scheb/2fa `TwoFactorTokenInterface`, not refused by the host port; only
   for 1xx–3xx answers. The token is read from `security.untracked_token_storage` when SecurityBundle provides it
-  (`UsageTokenStoragePass`), so reading it never marks the session as used.
-- **FR-USE-004**: `UsageKey`: env-only key, ≥ 32 bytes, ≠ `kernel.secret`, held in `SensitiveParameterValue`, not
-  serializable; the identifier is passed directly to `hash_hmac` and not kept.
+  (`UsageTokenStoragePass`), so reading it never marks the session as used, and never when a session exists but the
+  firewall did not run during the request (ZOP-M1: a lazy firewall is never started after the response). UserKit's
+  `PendingAuthenticationTokenInterface` is not a person (ZOP-I1).
+- **FR-USE-004**: `UsageKey`: env-only key, ≥ 32 bytes and ≥ 16 distinct bytes, ≠ `kernel.secret`, held in
+  `SensitiveParameterValue`, not serializable; the identifier is passed directly to `hash_hmac` and not kept. The token
+  key is `HMAC(key, "beacon-usage/v1/" . projectId [. "/" . YYYY-MM])` (ZOP-L2; `token_period`, default `month`).
 - **FR-USE-005**: `UsageAggregator`: bounded, UTC whole hours (Unix clock), raw 32-byte tokens, `dropped` counts.
-- **FR-USE-006**: `UsageBatchEncoder`: payload version 1, bodies < 480 KiB (Beacon: 512 KiB), hours older than 47 hours
-  left out, `dropped` in the last batch, oversize routes split with `ok` divided (`count(people) ≤ ok` everywhere).
-- **FR-USE-007**: `UsageExporter`: answers per the contract (table in the class doc), batch id kept on retry, gzip above
-  1 KiB, no redirects, the plain (non-retrying) HTTP client, logs a status / class / Beacon's fixed text only.
+- **FR-USE-006**: `UsageBatchEncoder`: payload version 1, bodies < 400 KiB (Beacon: 512 KiB), hours older than 47 hours
+  and hours that have not started left out, `dropped` in the last batch, oversize routes split with `ok` divided (`count(people) ≤ ok` everywhere).
+- **FR-USE-007**: `UsageExporter`: answers per Beacon's 1.219 answers (table in the class doc), batch id kept on retry,
+  gzip above 1 KiB, no redirects, the plain (non-retrying) HTTP client, logs a status / class only (refused batches at
+  most once per hour, across processes through `cache.app`).
+- **FR-USE-009**: Classic processes share their counts through `UsageSpoolInterface` (APCu per application, or a
+  `flock`ed file spool `0700`/`0600`): at most one export per host and `min_interval` (60 s), bounded with the overflow
+  in `dropped`, atomic claim, outbox keeping batch ids across crashes and processes, 48 h expiry, emptied on a key /
+  project / period change. Persistent processes keep the in-memory aggregate.
 - **FR-USE-008**: Docs: `docs/USAGE-COUNTS.md` (what is sent, GDPR, retention on Beacon, rotation, how to turn it off),
   CONFIGURATION, SECURITY, FRANKENPHP-WORKER-AUDIT, CHANGELOG `[Unreleased]`, UPGRADING (Beacon v1.219).
 
@@ -83,11 +93,14 @@ As an operator, usage never slows a response, never grows without bound and neve
 | Q-2 | Minimum key length | 32 bytes (checked at runtime, env values are unknown at build). |
 | Q-3 | Name of requests without a route / with a refused name | `(unmatched)` / `(invalid-route-name)`, counted (not dropped), so totals stay right. |
 | Q-4 | Default flush interval | 300 s (metrics: 60 s); fewer, larger batches; still ≤ 1 hour. |
-| Q-5 | 403 (ingest disabled) — the contract says nothing | Drop and pause one hour. |
-| Q-6 | 404 / 405 (Beacon before 1.219) | Treated like 401: drop, pause 24 h, log "Beacon older than 1.219". No legacy path. |
-| Q-7 | 5xx / network errors — the contract says nothing | Keep the batch (same id), at most 3 attempts, one per flush interval. |
-| Q-8 | "Until the next deploy" for 401 | Pause key includes `kernel.project_dir` and `release`; a new release or path, a cleared `cache.app` or 24 h restart sending. |
-| Q-9 | Async transport mode | Usage is always synchronous in `kernel.terminate` (after the response); one small POST per flush. |
+| Q-5 | 403 (ingest disabled) | **Beacon answered:** drop and pause one hour. |
+| Q-6 | 404 / 405 (Beacon before 1.219) | **Beacon answered:** drop and pause 24 h. 401 (wrong key or Usage off): drop and pause one hour. |
+| Q-7 | 5xx / network errors | **Beacon answered:** same batch id, at most 3 attempts with back-off (one interval, then two). 413 / 422: drop, never retry or split, log the status once per hour. 429: `Retry-After`, else 5 min. |
+| Q-8 | "Until the next deploy" for 404 | Pause key includes `kernel.project_dir` and `release`; a new release or path, a cleared `cache.app` or 24 h restart sending. |
+| Q-9 | Async transport mode / classic hosts | Synchronous in `kernel.terminate` (after the response), `timeout` 1 s; **Beacon asked** for a minimum interval in classic processes: one export per host and `min_interval` through the shared store. |
+| Q-11 | Future hours (Beacon 1.219 accepts up to 5 min ahead) | The current hour is sent only once it started on the server's clock; later hours are never sent. |
+| Q-12 | People of one route-hour across batches | **Beacon answered:** merged into one HyperLogLog sketch per project, route and hour (register max): splitting is fine. |
+| Q-13 | `token_period` default (ZOP-L2) | `month` (owner confirms with the release; one setting to flip). |
 | Q-10 | Who counts in `dropped.tokens` | One per refused (route, hour, token) observation — an upper bound, Beacon only uses it as "incomplete". |
 
 ## Success Criteria *(mandatory)*

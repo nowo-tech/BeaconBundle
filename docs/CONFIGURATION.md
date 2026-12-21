@@ -427,8 +427,15 @@ nowo_beacon:
     usage:
         enabled: true
         people: true
-        key: '%env(BEACON_USAGE_KEY)%'
+        key: '%env(BEACON_USAGE_KEY)%'      # openssl rand -base64 32
+        # token_period: month               # token key per Beacon project and UTC month (none: per project)
+        # min_interval: 60                  # classic processes: one export per host and interval
+        # shared_store: auto                # APCu when enabled, else a file spool in spool_dir
+        # timeout: 1.0
 ```
+
+Worker mode keeps the counts in memory (recommended); classic PHP-FPM processes share them through APCu or a file
+spool (`0700` / `0600`, tokens only, bounded). Details in [USAGE-COUNTS.md](USAGE-COUNTS.md#classic-processes-the-shared-store).
 
 The usage route only exists under the versioned prefix (`/api/ingest/v1/{projectId}/usage`); `ingest_paths: legacy`
 does not apply to it.
