@@ -81,6 +81,8 @@ use Nowo\BeaconBundle\Scheduler\TaskDescriptionResolver;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTest;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailHandler;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailMessage;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolFactory;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
 use Nowo\BeaconBundle\Usage\UsageAggregator;
 use Nowo\BeaconBundle\Usage\UsageExporter;
 use Nowo\BeaconBundle\Usage\UsageKey;
@@ -638,12 +640,18 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
      */
     private function registerUsage(ContainerBuilder $container, array $config, bool $hasProvider): void
     {
-        $usage = $config['usage'];
+        $usage  = $config['usage'];
+        $people = (bool) $usage['enabled'] && (bool) $usage['people'];
+        if (!$people && is_string($usage['key'] ?? null) && $usage['key'] !== '') {
+            // Turned off with the key left in place (as the docs say): keep its env placeholder referenced so the
+            // container still builds (audit ZOP-L1). Only the placeholder is kept; the value is never read.
+            $container->setParameter('nowo_beacon.usage.unused_key', $usage['key']);
+        }
+
         if (!(bool) $usage['enabled']) {
             return;
         }
 
-        $people = (bool) $usage['people'];
         if ($people) {
             $this->assertUsageKeySource($container, $usage['key']);
         }
@@ -674,6 +682,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$logger'        => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             '$backoffCache'  => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             '$deployMarker'  => '%kernel.project_dir%|' . (is_string($config['release'] ?? null) ? $config['release'] : ''),
+            '$spool'         => (string) $usage['process'] === 'persistent' ? null : new Reference(UsageSpoolInterface::class),
+            '$minInterval'   => (int) $usage['min_interval'],
         ]);
         $exporter->setPublic(false);
         $container->setDefinition(UsageExporter::class, $exporter);
@@ -692,9 +702,28 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
                 '$key'        => $usage['key'],
                 '$parameters' => new Reference('parameter_bag', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                 '$logger'     => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                '$dsnSource'  => new Reference('nowo.beacon.usage.dsn_source'),
+                '$period'     => (string) $usage['token_period'],
             ]);
             $key->setPublic(false);
             $container->setDefinition(UsageKey::class, $key);
+        }
+
+        if ((string) $usage['process'] !== 'persistent') {
+            // Its constructor does no I/O: a worker never touches it (the exporter only uses it in a classic process).
+            $spool = new Definition(UsageSpoolInterface::class, [
+                '$store'     => (string) $usage['shared_store'],
+                '$dir'       => (string) $usage['spool_dir'],
+                '$key'       => $key instanceof Definition ? new Reference(UsageKey::class) : null,
+                '$maxRoutes' => (int) $usage['max_routes'],
+                '$maxTokens' => $people ? (int) $usage['max_people'] : 0,
+                '$logger'    => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                // APCu keys per application: one pool may serve several applications.
+                '$application' => '%kernel.project_dir%|%kernel.environment%',
+            ]);
+            $spool->setFactory([UsageSpoolFactory::class, 'create']);
+            $spool->setPublic(false);
+            $container->setDefinition(UsageSpoolInterface::class, $spool);
         }
 
         $filter   = is_string($usage['person_filter'] ?? null) ? trim($usage['person_filter']) : null;

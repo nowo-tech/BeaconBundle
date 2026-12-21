@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Tests\Unit\Usage;
 
 use Nowo\BeaconBundle\Tests\Fixtures\ArrayLogger;
+use Nowo\BeaconBundle\Tests\Fixtures\Usage\UserKitPendingToken;
 use Nowo\BeaconBundle\Usage\UsageAggregator;
 use Nowo\BeaconBundle\Usage\UsageKey;
 use Nowo\BeaconBundle\Usage\UsageListener;
@@ -16,6 +17,8 @@ use RuntimeException;
 use Scheb\TwoFactorBundle\Security\Authentication\Token\TwoFactorTokenInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\Session\Session;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
@@ -27,7 +30,6 @@ use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 use Symfony\Component\Security\Core\User\InMemoryUser;
 use Symfony\Component\Security\Core\User\UserInterface;
 
-use function hash_hmac;
 use function print_r;
 use function serialize;
 use function str_contains;
@@ -38,7 +40,7 @@ require_once __DIR__ . '/../../Stubs/Scheb/TwoFactorTokenInterface.php';
 #[CoversClass(UsageListener::class)]
 final class UsageListenerTest extends TestCase
 {
-    private const KEY = 'test-usage-key-not-a-real-secret-000000';
+    private const KEY = 'test-only-usage-key-0123456789-fake-ABCDEF';
 
     private const EMAIL = 'alice@example.test';
 
@@ -60,9 +62,9 @@ final class UsageListenerTest extends TestCase
         return new UsageListener($this->aggregator, $key, $storage ? $this->tokens : null, $filter, ['/health'], $ignoreRoutes);
     }
 
-    private function respond(UsageListener $listener, ?string $route = 'invoice_show', int $status = 200, int $type = HttpKernelInterface::MAIN_REQUEST, string $path = '/invoices/7'): void
+    private function respond(UsageListener $listener, ?string $route = 'invoice_show', int $status = 200, int $type = HttpKernelInterface::MAIN_REQUEST, string $path = '/invoices/7', ?Request $request = null): void
     {
-        $request = Request::create($path);
+        $request ??= Request::create($path);
         if ($route !== null) {
             $request->attributes->set('_route', $route);
         }
@@ -98,7 +100,36 @@ final class UsageListenerTest extends TestCase
         $this->respond($this->listener());
         $this->respond($this->listener());
 
-        self::assertSame([2, 0, 0, [hash_hmac('sha256', self::EMAIL, self::KEY, true)]], $this->only());
+        self::assertSame([2, 0, 0, [(new UsageKey(self::KEY))->token(self::EMAIL)]], $this->only());
+    }
+
+    public function testWithASessionTheFirewallIsNeverStartedFromHere(): void
+    {
+        $this->signIn();
+        $started = 0;
+        $this->tokens->setInitializer(static function () use (&$started): void {
+            ++$started;
+        });
+        $request = Request::create('/invoices/7', cookies: ['MOCKSESSID' => 'abc']);
+        $request->setSession(new Session(new MockArraySessionStorage()));
+        $this->respond($this->listener(), request: $request);
+        self::assertSame(0, $started, 'a lazy firewall the page did not need is not run after the response (ZOP-M1)');
+        self::assertSame([1, 0, 0, []], $this->only(), 'the request counts, without a person');
+
+        $request = Request::create('/invoices/7', cookies: ['MOCKSESSID' => 'abc']);
+        $request->setSession(new Session(new MockArraySessionStorage()));
+        $request->attributes->set(UsageListener::FIREWALL_RUN_ATTRIBUTE, '_security_main');
+        $this->signIn();
+        $this->respond($this->listener(), request: $request);
+        self::assertSame([1, 0, 0, [(new UsageKey(self::KEY))->token(self::EMAIL)]], $this->only(), 'the firewall already ran: the person counts');
+    }
+
+    public function testAUserKitPendingTokenIsNobody(): void
+    {
+        $this->signIn(new UserKitPendingToken(new InMemoryUser(self::EMAIL, null, ['ROLE_USER']), 'main', ['ROLE_USER']));
+        $this->respond($this->listener());
+
+        self::assertSame([1, 0, 0, []], $this->only());
     }
 
     public function testErrorsCountButNeverAsPeople(): void
@@ -185,7 +216,7 @@ final class UsageListenerTest extends TestCase
         $this->signIn();
         $this->respond($this->listener($filter));
 
-        self::assertSame([3, 0, 0, [hash_hmac('sha256', self::EMAIL, self::KEY, true)]], $this->only());
+        self::assertSame([3, 0, 0, [(new UsageKey(self::KEY))->token(self::EMAIL)]], $this->only());
     }
 
     public function testWithoutAValidKeyNobodyIsCountedAndTheFilterIsNotAsked(): void

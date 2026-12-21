@@ -17,6 +17,7 @@ use function hash;
 use function json_decode;
 use function preg_match;
 use function str_pad;
+use function str_repeat;
 use function strlen;
 
 use const JSON_THROW_ON_ERROR;
@@ -66,8 +67,8 @@ final class UsageBatchEncoderTest extends TestCase
         );
         self::assertSame('batch-0001', $batches[0]->id);
         self::assertSame(self::HOUR - 3600, $batches[0]->oldestHour);
-        self::assertSame(1, $batches[0]->tokenCount());
-        self::assertSame(['id' => 'batch-0001', 'entries' => 3, 'tokens' => 1, 'attempts' => 0], $batches[0]->__debugInfo());
+        self::assertSame(1, $batches[0]->tokens);
+        self::assertSame(['id' => 'batch-0001', 'tokens' => 1, 'attempts' => 0], $batches[0]->__debugInfo());
         self::assertSame(['entries' => 3, 'tokens' => 1, 'dropped_requests' => 4, 'dropped_tokens' => 7], BeaconUsageRules::check($batches[0]->body, self::now()));
     }
 
@@ -141,28 +142,43 @@ final class UsageBatchEncoderTest extends TestCase
         $this->assertSameTotals($window, $batches);
     }
 
-    public function testATooLargeBatchIsSplitWithNewIds(): void
+    public function testHoursThatHaveNotStartedAreNeverSent(): void
+    {
+        $window  = new UsageWindow([self::HOUR => ['now' => [1, 0, 0, []]], self::HOUR + 3600 => ['ahead' => [1, 0, 0, []]]], 0, 0);
+        $batches = $this->encoder()->encode($window, 0, self::HOUR);
+
+        self::assertCount(1, $batches);
+        self::assertStringContainsString('"now"', $batches[0]->body);
+        self::assertStringNotContainsString('"ahead"', $batches[0]->body);
+    }
+
+    public function testTheBodyBudgetLeavesMarginUnderBeaconsLimit(): void
     {
         $routes = [];
-        for ($i = 0; $i < 40; ++$i) {
-            $routes['route_' . $i] = [3, 0, 0, [self::token('a' . $i), self::token('b' . $i)]];
+        for ($i = 0; $i < 500; ++$i) {
+            $people = [];
+            for ($p = 0; $p < 40; ++$p) {
+                $people[] = self::token($i . '-' . $p);
+            }
+
+            $routes[str_repeat('r', 150) . $i] = [40, 0, 0, $people];
         }
 
-        $window  = new UsageWindow([self::HOUR => $routes], 2, 1);
-        $encoder = $this->encoder();
-        $batch   = $encoder->encode($window, 0)[0];
-        $parts   = $encoder->split($batch);
-
-        self::assertGreaterThan(1, count($parts));
-        foreach ($parts as $part) {
-            self::assertNotSame($batch->id, $part->id);
-            self::assertLessThanOrEqual(intdiv(strlen($batch->body), 2) + 300, strlen($part->body));
+        foreach ((new UsageBatchEncoder())->encode(new UsageWindow([self::HOUR => $routes], 0, 0), 0) as $batch) {
+            self::assertLessThanOrEqual(UsageBatchEncoder::MAX_BODY_BYTES, strlen($batch->body));
         }
+    }
 
-        $this->assertSameTotals($window, $parts);
+    public function testABatchSurvivesTheSpoolForm(): void
+    {
+        $batch = $this->encoder()->encode(new UsageWindow([self::HOUR => ['home' => [1, 0, 0, [self::token('a')]]]], 0, 0), 0)[0]->attempted();
+        $again = UsageBatch::fromArray($batch->toArray());
 
-        $single = $encoder->encode(new UsageWindow([self::HOUR => ['home' => [1, 0, 0, []]]], 0, 0), 0)[0];
-        self::assertSame([], $encoder->split($single), 'a batch of one small entry cannot be split');
+        self::assertEquals($batch, $again);
+        self::assertNull(UsageBatch::fromArray('x'));
+        self::assertNull(UsageBatch::fromArray(['id' => 'short'] + $batch->toArray()));
+        self::assertNull(UsageBatch::fromArray(['body' => ''] + $batch->toArray()));
+        self::assertNull(UsageBatch::fromArray(['attempts' => '1'] + $batch->toArray()));
     }
 
     public function testAttemptedKeepsTheBatchIdAndBody(): void

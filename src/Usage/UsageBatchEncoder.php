@@ -31,10 +31,12 @@ use const PHP_INT_MAX;
  *  "client_error":3,"server_error":0,"people":["<43-char base64url token>"]}]}],"dropped":{"requests":0,"tokens":0}}
  * ```
  *
- * - Hours older than the oldest hour Beacon accepts are left out (they would refuse the whole batch).
+ * - Hours older than the oldest hour Beacon accepts, and hours that have not started on the server's clock, are left out
+ *   (Beacon would refuse the whole batch).
  * - Each body stays under {@see MAX_BODY_BYTES} (Beacon accepts 512 KiB): a window is split into several batches, each
  *   with its own id; a route whose people alone do not fit is split across batches with `ok` divided so that every
- *   part keeps `count(people) ≤ ok` (Beacon adds the parts of one hour up).
+ *   part keeps `count(people) ≤ ok`. Beacon adds the counts of one hour up and merges the people of every batch into one
+ *   HyperLogLog sketch per project, route and hour (register max), so a person in two parts counts once.
  * - `dropped` rides in the last batch, the one with the latest hour (Beacon books it there under `(other)`).
  * - `people` is present only on an entry that has tokens.
  *
@@ -44,8 +46,11 @@ final class UsageBatchEncoder
 {
     public const VERSION = 1;
 
-    /** Beacon's limit is 524 288 bytes; this leaves room for the estimate's rounding. */
-    public const MAX_BODY_BYTES = 491520;
+    /**
+     * Beacon's limit is 524 288 bytes; the estimate is an upper bound and this keeps 112 KiB more of margin, so a 413
+     * (which drops the batch) never happens for a body the bundle built.
+     */
+    public const MAX_BODY_BYTES = 409600;
 
     /** `{"hour":"YYYY-MM-DDTHH:00:00Z","routes":[]},` */
     private const HOUR_BYTES = 46;
@@ -68,15 +73,15 @@ final class UsageBatchEncoder
     }
 
     /**
-     * Batches of a drained window; hours before `$oldestHour` (Unix seconds) are left out.
+     * Batches of a drained window; hours before `$oldestHour` or after `$newestHour` (Unix seconds) are left out.
      *
      * @return list<UsageBatch>
      */
-    public function encode(UsageWindow $window, int $oldestHour): array
+    public function encode(UsageWindow $window, int $oldestHour, int $newestHour = PHP_INT_MAX): array
     {
         $entries = [];
         foreach ($window->hours as $hour => $routes) {
-            if ($hour < $oldestHour) {
+            if ($hour < $oldestHour || $hour > $newestHour) {
                 continue;
             }
 
@@ -91,19 +96,6 @@ final class UsageBatchEncoder
         }
 
         return $this->pack($entries, $window->droppedRequests, $window->droppedTokens, $this->maxBodyBytes);
-    }
-
-    /**
-     * Splits a batch Beacon refused as too large (413) into smaller ones, each with a new id (the refused one was not
-     * stored). Returns an empty list when it cannot be split.
-     *
-     * @return list<UsageBatch>
-     */
-    public function split(UsageBatch $batch): array
-    {
-        $parts = $this->pack($batch->entries, $batch->droppedRequests, $batch->droppedTokens, intdiv(strlen($batch->body), 2));
-
-        return count($parts) > 1 ? $parts : [];
     }
 
     /**
@@ -212,7 +204,9 @@ final class UsageBatchEncoder
     {
         $hours  = [];
         $oldest = PHP_INT_MAX;
+        $tokens = 0;
         foreach ($entries as $entry) {
+            $tokens += count($entry['people']);
             $route = ['route' => $entry['route'], 'ok' => $entry['ok'], 'client_error' => $entry['client_error'], 'server_error' => $entry['server_error']];
             if ($entry['people'] !== []) {
                 $route['people'] = $entry['people'];
@@ -235,6 +229,6 @@ final class UsageBatchEncoder
             'dropped'  => ['requests' => $droppedRequests, 'tokens' => $droppedTokens],
         ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
-        return new UsageBatch($id, $body, $entries, $droppedRequests, $droppedTokens, $oldest);
+        return new UsageBatch($id, $body, $oldest, $tokens);
     }
 }

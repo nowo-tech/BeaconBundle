@@ -118,7 +118,9 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: json
+          # apcu + pcntl/posix: the usage shared-store tests (APCu store, forked FPM-like processes)
+          extensions: json, apcu, pcntl, posix
+          ini-values: apc.enable_cli=1
           coverage: pcov
           tools: composer:v2
         if: env.HEAVY == 'true'
@@ -189,7 +191,9 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: json
+          # apcu + pcntl/posix: the usage shared-store tests (APCu store, forked FPM-like processes)
+          extensions: json, apcu, pcntl, posix
+          ini-values: apc.enable_cli=1
           coverage: pcov
           tools: composer:v2
 
@@ -427,7 +431,9 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
-          extensions: json
+          # apcu + pcntl/posix: the usage shared-store tests (APCu store, forked FPM-like processes)
+          extensions: json, apcu, pcntl, posix
+          ini-values: apc.enable_cli=1
           coverage: pcov
           tools: composer:v2
 

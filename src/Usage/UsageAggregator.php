@@ -135,6 +135,67 @@ final class UsageAggregator
         ++$this->tokens;
     }
 
+    /**
+     * Adds counts read back from a shared spool (several processes), with the same bounds as {@see record()}: an entry
+     * left out counts its requests in `dropped.requests` and its tokens in `dropped.tokens`.
+     *
+     * @param list<string> $tokens raw 32-byte tokens of `ok` answers (at most `$ok` of them)
+     */
+    public function merge(int $hour, string $route, int $ok, int $clientError, int $serverError, #[SensitiveParameter] array $tokens): void
+    {
+        $route = preg_match(self::ROUTE_PATTERN, $route) === 1 ? $route : self::INVALID_ROUTE;
+        if (!isset($this->hours[$hour][$route])) {
+            if ($this->entries >= $this->maxRoutes || count($this->hours[$hour] ?? []) >= self::MAX_ROUTES_PER_HOUR) {
+                // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+                $this->droppedRequests += $ok + $clientError + $serverError;
+                // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+                $this->droppedTokens += count($tokens);
+
+                return;
+            }
+
+            // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+            $this->hours[$hour][$route] = [0, 0, 0, []];
+            // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+            ++$this->entries;
+        }
+
+        // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+        $this->hours[$hour][$route][self::OK] += $ok;
+        // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+        $this->hours[$hour][$route][self::CLIENT_ERROR] += $clientError;
+        // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+        $this->hours[$hour][$route][self::SERVER_ERROR] += $serverError;
+        foreach ($tokens as $token) {
+            if (strlen($token) !== 32 || isset($this->hours[$hour][$route][3][$token])) {
+                continue;
+            }
+
+            if ($this->tokens >= $this->maxTokens) {
+                // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+                ++$this->droppedTokens;
+
+                continue;
+            }
+
+            // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+            $this->hours[$hour][$route][3][$token] = true;
+            // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+            ++$this->tokens;
+        }
+    }
+
+    /**
+     * Adds what another process could not keep (a full spool).
+     */
+    public function addDropped(int $requests, int $tokens): void
+    {
+        // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+        $this->droppedRequests += $requests;
+        // @igor-ignore - Intentional, bounded aggregate; emptied at every export.
+        $this->droppedTokens += $tokens;
+    }
+
     public function isEmpty(): bool
     {
         return $this->entries === 0 && $this->droppedRequests === 0 && $this->droppedTokens === 0;

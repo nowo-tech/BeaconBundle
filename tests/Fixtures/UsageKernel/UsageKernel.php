@@ -100,6 +100,7 @@ final class UsageKernel extends Kernel implements CompilerPassInterface
                 'key'           => '%env(' . self::KEY_ENV . ')%',
                 'person_filter' => RobotFilter::class,
                 'process'       => $this->process,
+                'shared_store'  => 'file',
             ],
         ]);
 

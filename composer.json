@@ -60,6 +60,7 @@
         "symfony/doctrine-messenger": "^7.0 || ^8.0",
         "symfony/messenger": "^7.0 || ^8.0",
         "symfony/scheduler": "^7.0 || ^8.0",
+        "symfony/security-bundle": "^7.0 || ^8.0",
         "symfony/security-core": "^7.0 || ^8.0",
         "symfony/security-csrf": "^7.0 || ^8.0",
         "symfony/yaml": "^7.0 || ^8.0"

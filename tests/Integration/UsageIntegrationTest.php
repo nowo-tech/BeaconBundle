@@ -25,11 +25,17 @@ use Symfony\Component\Security\Core\User\InMemoryUser;
 use Symfony\Contracts\Service\ResetInterface;
 use Throwable;
 
+use function dirname;
+use function file_get_contents;
+use function fileperms;
 use function get_debug_type;
+use function glob;
+use function gmdate;
 use function hash_hmac;
 use function is_scalar;
 use function json_decode;
 use function str_contains;
+use function unlink;
 use function var_export;
 
 use const JSON_THROW_ON_ERROR;
@@ -41,7 +47,7 @@ use const JSON_THROW_ON_ERROR;
 final class UsageIntegrationTest extends TestCase
 {
     /** Clearly fake test key. */
-    private const KEY = 'test-usage-key-not-a-real-secret-000000';
+    private const KEY = 'test-only-usage-key-0123456789-fake-ABCDEF';
 
     private const PEOPLE = ['alice@example.test', 'bob@example.test', 'robot@example.test', 'carol@example.test', 'admin@example.test'];
 
@@ -108,7 +114,8 @@ final class UsageIntegrationTest extends TestCase
 
     private static function token(string $identifier): string
     {
-        return UsageBatchEncoder::token(hash_hmac('sha256', $identifier, self::KEY, true));
+        // The token key is derived per Beacon project (7) and UTC month (token_period: month, the default).
+        return UsageBatchEncoder::token(hash_hmac('sha256', $identifier, hash_hmac('sha256', 'beacon-usage/v1/7/' . gmdate('Y-m'), self::KEY, true), true));
     }
 
     private function assertNoIdentifierLogged(UsageKernel $kernel): void
@@ -144,6 +151,10 @@ final class UsageIntegrationTest extends TestCase
     {
         $kernel = new UsageKernel('classic');
         $kernel->boot();
+        $spool = $kernel->getCacheDir() . '/nowo_beacon_usage';
+        foreach (glob($spool . '/*/*') ?: [] as $file) {
+            unlink($file);
+        }
 
         $original = self::user('admin@example.test');
         $this->request($kernel, '/invoices/7', self::user('alice@example.test'));
@@ -159,8 +170,23 @@ final class UsageIntegrationTest extends TestCase
         $this->request($kernel, '/health', self::user('alice@example.test'));
 
         [$routes, $ids] = $this->sent($kernel);
-        self::assertCount(9, $ids, 'a classic process sends at every terminate with something counted');
-        self::assertCount(9, array_unique($ids));
+        self::assertCount(1, $ids, 'classic processes send at most once per min_interval: the first request did');
+        self::assertSame([1, 0, 0, [self::token('alice@example.test') => true]], $routes['invoice_show']);
+        $files = glob($spool . '/k*/spool.log') ?: [];
+        self::assertCount(1, $files, 'the other requests wait in the spool, under a name derived from the key');
+        self::assertSame(0700, fileperms(dirname($files[0])) & 0777);
+        self::assertSame(0600, fileperms($files[0]) & 0777);
+        foreach ([...self::PEOPLE, self::KEY] as $secret) {
+            self::assertFalse(str_contains((string) file_get_contents($files[0]), $secret), 'the spool holds tokens, never an identifier or the key');
+        }
+
+        // min_interval has passed: the next terminate sends everything the host counted, then empties the spool.
+        unlink(dirname($files[0]) . '/last');
+        $this->request($kernel, '/health', self::user('alice@example.test'));
+        [$routes, $ids] = $this->sent($kernel);
+        self::assertCount(2, $ids);
+        self::assertCount(2, array_unique($ids));
+        self::assertSame([], [...(glob($spool . '/k*/spool.log') ?: []), ...(glob($spool . '/k*/claim-*') ?: []), ...(glob($spool . '/k*/outbox.json') ?: [])], 'nothing is kept after the export');
         self::assertSame([6, 0, 0, [self::token('alice@example.test') => true, self::token('bob@example.test') => true]], $routes['invoice_show'], 'anonymous, service account and impersonation count, but not as people; the forward sub-request does not count');
         self::assertSame([0, 1, 0, []], $routes[UsageAggregator::UNMATCHED]);
         self::assertSame([0, 0, 1, []], $routes['boom'], 'the error controller does not count twice; a 500 is never a person');

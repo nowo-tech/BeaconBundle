@@ -13,25 +13,23 @@ use Nowo\BeaconBundle\Envelope\ExplicitTlsHttpClient;
 use Nowo\BeaconBundle\Ingest\IngestPaths;
 use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\PeriodicExporterInterface;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Throwable;
 
 use function array_shift;
-use function array_splice;
 use function count;
 use function ctype_digit;
 use function function_exists;
 use function gzencode;
 use function hash;
-use function in_array;
 use function intdiv;
 use function is_string;
 use function max;
 use function microtime;
 use function min;
-use function preg_match;
 use function strlen;
 use function substr;
 use function trim;
@@ -40,27 +38,35 @@ use const INF;
 
 /**
  * Sends the usage counts to Beacon's usage ingest (`POST /api/ingest/v1/{projectId}/usage`, payload version 1, Beacon
- * ≥ 1.219), with the same flush, back-off and worker rules as the metrics exporter ({@see PeriodicExporterInterface},
- * driven by a second `MetricsFlushListener`).
+ * ≥ 1.219), driven by a second `MetricsFlushListener` ({@see PeriodicExporterInterface}).
  *
- * Answers (Beacon `docs/dev/USAGE-INGEST.md`):
+ * - Persistent process (FrankenPHP worker, `messenger:consume`; the listener calls {@see flushIfDue()} and
+ *   {@see armShutdown()}): the counts stay in the process's aggregator and are sent every `flush_interval`.
+ * - Classic process (PHP-FPM, CGI, one-shot commands; the listener calls {@see flush()} at every terminate): with a
+ *   shared store ({@see UsageSpoolInterface}) each process adds its counts to it, and at most once per `min_interval`
+ *   one process (the one that gets the lock) takes them all and sends them.
+ *
+ * Answers (Beacon `docs/dev/USAGE-INGEST.md`, as confirmed for 1.219):
  *
  * | Answer | What the exporter does |
  * | --- | --- |
  * | 2xx (also `"duplicate": true`) | done |
- * | 401, 404, 405 | drops what it holds and sends nothing for {@see STOP_SECONDS} (bad credentials, unknown project, the project's Usage feature off, or a Beacon older than 1.219); a deploy with another `release` or project directory starts again |
- * | 403 | ingest disabled: drops what it holds, pauses {@see DISABLED_SECONDS} |
- * | 413 | splits the batch (new ids, the refused one was not stored); sent at the next flush |
- * | 429 | keeps the batch (same id) and waits `Retry-After` (at most {@see MAX_RETRY_AFTER} s) |
- * | 408, 5xx, network error | keeps the batch (same id), pauses one `flush_interval`; dropped after {@see MAX_ATTEMPTS} attempts |
- * | 400, 422, other | drops the batch and logs it (422: Beacon's fixed text) |
+ * | 401 | wrong key or the project's Usage feature off: drops what it holds and pauses {@see STOP_SHORT_SECONDS} |
+ * | 403 | ingest disabled: drops what it holds and pauses {@see STOP_SHORT_SECONDS} |
+ * | 404, 405 | unknown project or a Beacon older than 1.219: drops what it holds and pauses {@see STOP_LONG_SECONDS} |
+ * | 413, 422, 400, other | drops the batch (never retried or split); logged at most once per hour with the status only |
+ * | 429 | keeps the batch (same id) and waits `Retry-After` (at most {@see MAX_RETRY_AFTER} s), else {@see RATE_LIMIT_SECONDS} |
+ * | 408, 5xx, network error | keeps the batch (same id), pauses one interval, then two; dropped after {@see MAX_ATTEMPTS} attempts |
  *
- * It never retries in a loop: at most one attempt per batch and flush, and every pause is shared through a small cache
- * item (per Beacon host and project) so that classic processes respect it too. While paused nothing is drained: the
- * bounded aggregator keeps counting and the hours that grow too old for Beacon are left out at the next export.
+ * During a 401/403/404/405 pause what is counted is dropped at every flush (Beacon would refuse it); during a
+ * 429/5xx pause it is kept (bounded) for after the pause. Every pause is shared through a small cache item (per Beacon
+ * host, project and deploy) so that classic processes respect it too. It never retries in a loop: at most one attempt
+ * per batch and flush.
  *
- * Never throws; logs at most once per reason and `flush_interval`, with a status, a class name or Beacon's fixed text —
- * never a URL, a credential, a token or a body.
+ * Hours that have not started on this server's clock are never sent (Beacon ≥ 1.219 accepts up to 5 minutes ahead);
+ * hours older than {@see MAX_AGE_HOURS} are left out.
+ *
+ * Never throws; logs with a status or a class name — never a URL, a credential, a token or a body.
  *
  * @internal
  */
@@ -70,11 +76,25 @@ final class UsageExporter implements PeriodicExporterInterface
 
     public const MAX_ATTEMPTS = 3;
 
-    public const STOP_SECONDS = 86400;
+    /** Pause after 404/405 (unknown project, Beacon older than 1.219). */
+    public const STOP_LONG_SECONDS = 86400;
 
-    public const DISABLED_SECONDS = 3600;
+    /** Pause after 401 (wrong key or Usage off) and 403 (ingest disabled). */
+    public const STOP_SHORT_SECONDS = 3600;
+
+    /** Pause after a 429 without a readable `Retry-After`. */
+    public const RATE_LIMIT_SECONDS = 300;
 
     public const MAX_RETRY_AFTER = 3600;
+
+    /** Statuses that drop a batch are logged at most once per this many seconds. */
+    public const REFUSED_LOG_SECONDS = 3600;
+
+    /** Cache value of a pause during which the counts are dropped. */
+    private const STOP = 'stop';
+
+    /** Cache value of a pause during which the counts are kept. */
+    private const RETRY = 'retry';
 
     /** Beacon accepts hours up to 48 hours old; one hour of margin for the clock difference. */
     public const MAX_AGE_HOURS = 47;
@@ -96,6 +116,11 @@ final class UsageExporter implements PeriodicExporterInterface
 
     private float $backoffUntil = 0.0;
 
+    private bool $backoffStops = false;
+
+    /** Whether the listener drives this process as a persistent one (it called armShutdown() or flushIfDue()). */
+    private bool $persistent = false;
+
     private string $backoffKey = self::BACKOFF_KEY;
 
     private readonly HttpClientInterface $httpClient;
@@ -115,7 +140,7 @@ final class UsageExporter implements PeriodicExporterInterface
         HttpClientInterface $httpClient,
         private readonly UsageBatchEncoder $encoder = new UsageBatchEncoder(),
         private readonly int $flushInterval = 300,
-        private readonly float $timeout = 2.0,
+        private readonly float $timeout = 1.0,
         bool $verifyPeer = true,
         private readonly ?LoggerInterface $logger = null,
         ?string $clientName = null,
@@ -123,6 +148,8 @@ final class UsageExporter implements PeriodicExporterInterface
         private readonly ?CacheItemPoolInterface $backoffCache = null,
         private readonly string $deployMarker = '',
         private readonly bool $gzip = true,
+        private readonly ?UsageSpoolInterface $spool = null,
+        private readonly int $minInterval = 60,
     ) {
         $this->httpClient = new ExplicitTlsHttpClient($httpClient, $verifyPeer);
         $this->clientName = $clientName ?? ClientUserAgent::resolve();
@@ -133,6 +160,8 @@ final class UsageExporter implements PeriodicExporterInterface
 
     public function flushIfDue(): bool
     {
+        // @igor-ignore - Process lifecycle flag (persistent process), no request data.
+        $this->persistent = true;
         if (($this->now)() - $this->lastFlushAt < $this->flushInterval) {
             return false;
         }
@@ -149,27 +178,30 @@ final class UsageExporter implements PeriodicExporterInterface
         $this->lastFlushAt = $now;
 
         try {
+            if ($this->spool instanceof UsageSpoolInterface && !$this->persistent) {
+                $this->flushShared($this->spool, $now);
+
+                return;
+            }
+
             if ($this->outbox === [] && $this->aggregator->isEmpty()) {
                 return;
             }
 
-            $dsn = $this->dsnSource->current();
+            $dsn = $this->target();
             if (!$dsn instanceof BeaconDsn) {
-                $this->aggregator->drain();
-                // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
-                $this->outbox = [];
-
                 return;
             }
 
-            // Per Beacon target and deploy (never a key), so one host's outage never pauses another's.
-            // @igor-ignore - Process-level back-off key, derived from the configured target.
-            $this->backoffKey = self::BACKOFF_KEY . '_' . substr(hash('sha256', $dsn->getHost() . '/' . $dsn->getProjectId() . '/' . $this->deployMarker), 0, 16);
             if ($this->backedOff()) {
+                if ($this->backoffStops) {
+                    $this->aggregator->drain();
+                }
+
                 return;
             }
 
-            $oldest = (intdiv((int) $now, 3600) - self::MAX_AGE_HOURS) * 3600;
+            [$oldest, $newest] = $this->hours($now);
             // A batch kept from an earlier flush goes first; what was counted meanwhile follows if it went through.
             if ($this->outbox !== [] && !$this->send($dsn, $oldest)) {
                 return;
@@ -180,7 +212,7 @@ final class UsageExporter implements PeriodicExporterInterface
             }
 
             // @igor-ignore - Bounded outbox (one drained window), emptied by send().
-            $this->outbox = $this->encoder->encode($this->aggregator->drain(), $oldest);
+            $this->outbox = $this->encoder->encode($this->aggregator->drain(), $oldest, $newest);
             $this->send($dsn, $oldest);
         } catch (Throwable $exception) {
             $this->log($exception::class);
@@ -199,6 +231,8 @@ final class UsageExporter implements PeriodicExporterInterface
 
     public function armShutdown(): bool
     {
+        // @igor-ignore - Process lifecycle flag (persistent process), no request data.
+        $this->persistent = true;
         if ($this->shutdownArmed) {
             return false;
         }
@@ -226,6 +260,85 @@ final class UsageExporter implements PeriodicExporterInterface
     }
 
     /**
+     * Classic process: adds this request's counts to the shared store; once per `min_interval` the process that gets
+     * the lock takes everything and sends it. The batches still to send go back to the store (same ids).
+     */
+    private function flushShared(UsageSpoolInterface $spool, float $now): void
+    {
+        $dsn = $this->target();
+        if (!$dsn instanceof BeaconDsn) {
+            return;
+        }
+
+        $stopped = $this->backedOff() && $this->backoffStops;
+        if (!$this->aggregator->isEmpty()) {
+            $window = $this->aggregator->drain();
+            if (!$stopped) {
+                $spool->push($window);
+            }
+        }
+
+        if (!$spool->due($now, $this->minInterval) || ($this->backedOff() && !$stopped) || !$spool->lock()) {
+            return;
+        }
+
+        try {
+            $spool->flushed($now);
+            [$oldest, $newest] = $this->hours($now);
+            $encoder           = $this->encoder;
+            // @igor-ignore - Bounded outbox of this flush, handed back to the store below.
+            $this->outbox = $spool->claim(static fn (UsageWindow $window): array => $encoder->encode($window, $oldest, $newest));
+            if ($stopped) {
+                // Beacon refuses what is counted during this pause: nothing is kept.
+                // @igor-ignore - Bounded outbox of this flush, emptied here.
+                $this->outbox = [];
+            } else {
+                $this->send($dsn, $oldest);
+            }
+
+            $spool->saveOutbox($this->outbox);
+        } finally {
+            // @igor-ignore - Bounded outbox of this flush, emptied here.
+            $this->outbox = [];
+            $spool->unlock();
+        }
+    }
+
+    /**
+     * The configured Beacon target, and the back-off key of it (never a key: host, project and deploy). Without one
+     * the counts are dropped.
+     */
+    private function target(): ?BeaconDsn
+    {
+        $dsn = $this->dsnSource->current();
+        if (!$dsn instanceof BeaconDsn) {
+            $this->aggregator->drain();
+            // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
+            $this->outbox = [];
+
+            return null;
+        }
+
+        // Per Beacon target and deploy, so one host's outage never pauses another's.
+        // @igor-ignore - Process-level back-off key, derived from the configured target.
+        $this->backoffKey = self::BACKOFF_KEY . '_' . substr(hash('sha256', $dsn->getHost() . '/' . $dsn->getProjectId() . '/' . $this->deployMarker), 0, 16);
+
+        return $dsn;
+    }
+
+    /**
+     * Oldest hour Beacon accepts and the current hour (UTC hour starts in Unix seconds): later hours are never sent.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private function hours(float $now): array
+    {
+        $hour = intdiv((int) $now, 3600);
+
+        return [($hour - self::MAX_AGE_HOURS) * 3600, $hour * 3600];
+    }
+
+    /**
      * Sends the outbox in order. Returns whether it was emptied without a pause.
      */
     private function send(BeaconDsn $dsn, int $oldest): bool
@@ -240,8 +353,8 @@ final class UsageExporter implements PeriodicExporterInterface
                 continue;
             }
 
-            [$status, $retryAfter, $text] = $this->post($batch, $dsn);
-            if (!$this->answered($batch, $status, $retryAfter, $text)) {
+            [$status, $retryAfter] = $this->post($batch, $dsn);
+            if (!$this->answered($batch, $status, $retryAfter)) {
                 return false;
             }
         }
@@ -254,7 +367,7 @@ final class UsageExporter implements PeriodicExporterInterface
      *
      * @param int $status 0 for a network error
      */
-    private function answered(UsageBatch $batch, int $status, ?string $retryAfter, string $text): bool
+    private function answered(UsageBatch $batch, int $status, ?string $retryAfter): bool
     {
         if ($status >= 200 && $status < 300) {
             $this->drop();
@@ -263,33 +376,20 @@ final class UsageExporter implements PeriodicExporterInterface
         }
 
         switch (true) {
-            case in_array($status, [401, 404, 405], true):
-                // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
-                $this->outbox = [];
-                $this->pause(self::STOP_SECONDS);
-                $this->log('HTTP ' . $status . ($status === 401 ? ' (credentials, unknown project or the project\'s Usage feature is off)' : ' (Beacon older than 1.219)') . ': paused for 24 hours');
+            case $status === 401 || $status === 403:
+                $this->stop(self::STOP_SHORT_SECONDS);
+                $this->log('HTTP ' . $status . ($status === 401 ? ' (wrong key, or the project\'s Usage feature is off)' : ' (ingest disabled)') . ': paused for one hour');
 
                 return false;
 
-            case $status === 403:
-                // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
-                $this->outbox = [];
-                $this->pause(self::DISABLED_SECONDS);
-                $this->log('HTTP 403 (ingest disabled): paused for one hour');
-
-                return false;
-
-            case $status === 413:
-                $this->drop();
-                $parts = $this->encoder->split($batch);
-                // @igor-ignore - Bounded outbox: the parts of the refused batch replace it.
-                array_splice($this->outbox, 0, 0, $parts);
-                $this->log($parts === [] ? 'HTTP 413 (cannot be split, dropped)' : 'HTTP 413 (split, sent at the next flush)');
+            case $status === 404 || $status === 405:
+                $this->stop(self::STOP_LONG_SECONDS);
+                $this->log('HTTP ' . $status . ' (unknown project or Beacon older than 1.219): paused for 24 hours');
 
                 return false;
 
             case $status === 429:
-                $this->pause($this->retryAfter($retryAfter));
+                $this->pause($this->retryAfter($retryAfter), self::RETRY);
                 $this->log('HTTP 429');
 
                 return false;
@@ -303,7 +403,8 @@ final class UsageExporter implements PeriodicExporterInterface
                     $this->outbox[0] = $attempted;
                 }
 
-                $this->pause($this->flushInterval);
+                // Back-off: one interval after the first failure, two after the second.
+                $this->pause($this->interval() * $attempted->attempts, self::RETRY);
                 if ($status !== 0) {
                     $this->log('HTTP ' . $status);
                 }
@@ -311,15 +412,16 @@ final class UsageExporter implements PeriodicExporterInterface
                 return false;
 
             default:
+                // 413, 422, 400, …: the batch is never retried or split.
                 $this->drop();
-                $this->log('HTTP ' . $status . ($status === 422 && preg_match('/^invalid usage payload: [\x20-\x7E]{1,300}$/', $text) === 1 ? ': ' . $text : ''));
+                $this->log('HTTP ' . $status, self::REFUSED_LOG_SECONDS);
 
                 return true;
         }
     }
 
     /**
-     * @return array{0: int, 1: string|null, 2: string} status (0 on a network error), Retry-After, Beacon's text (422 only)
+     * @return array{0: int, 1: string|null} status (0 on a network error), Retry-After
      */
     private function post(UsageBatch $batch, BeaconDsn $dsn): array
     {
@@ -348,20 +450,19 @@ final class UsageExporter implements PeriodicExporterInterface
             ]);
             $status  = $response->getStatusCode();
             $headers = $response->getHeaders(false);
-            $text    = $status === 422 ? trim(substr($response->getContent(false), 0, 512)) : '';
             $response->cancel();
         } catch (Throwable $exception) {
             $this->log($exception::class);
 
-            return [0, null, ''];
+            return [0, null];
         }
 
-        return [$status, $headers['retry-after'][0] ?? null, $text];
+        return [$status, $headers['retry-after'][0] ?? null];
     }
 
     /**
-     * Seconds of a `Retry-After` header (seconds or an HTTP date), between 1 and {@see MAX_RETRY_AFTER}; one
-     * `flush_interval` when it is missing or unreadable.
+     * Seconds of a `Retry-After` header (seconds or an HTTP date), between 1 and {@see MAX_RETRY_AFTER};
+     * {@see RATE_LIMIT_SECONDS} when it is missing or unreadable.
      */
     private function retryAfter(?string $value): int
     {
@@ -372,7 +473,7 @@ final class UsageExporter implements PeriodicExporterInterface
 
         $date = $value === '' ? false : DateTimeImmutable::createFromFormat('D, d M Y H:i:s \G\M\T', $value, new DateTimeZone('UTC'));
         if ($date === false) {
-            return $this->flushInterval;
+            return self::RATE_LIMIT_SECONDS;
         }
 
         return max(1, min(self::MAX_RETRY_AFTER, $date->getTimestamp() - (int) ($this->now)()));
@@ -385,12 +486,14 @@ final class UsageExporter implements PeriodicExporterInterface
     }
 
     /**
-     * Logs a reason at most once per flush interval; the reason is a status, a class name or Beacon's fixed text.
+     * Logs a reason at most once per `$every` seconds (one interval by default), in this process and — through the
+     * pause cache — across classic processes. The reason is a status or a class name.
      */
-    private function log(string $reason): void
+    private function log(string $reason, ?int $every = null): void
     {
         $now = ($this->now)();
-        if ($now - ($this->loggedAt[$reason] ?? -INF) < $this->flushInterval) {
+        $every ??= $this->interval();
+        if ($now - ($this->loggedAt[$reason] ?? -INF) < $every) {
             return;
         }
 
@@ -401,11 +504,43 @@ final class UsageExporter implements PeriodicExporterInterface
 
         // @igor-ignore - Process-level log throttle, bounded to 32 reasons.
         $this->loggedAt[$reason] = $now;
+        if ($this->backoffCache instanceof CacheItemPoolInterface) {
+            try {
+                $item = $this->backoffCache->getItem(self::BACKOFF_KEY . '_log_' . substr(hash('sha256', $reason), 0, 16));
+                if ($item->isHit()) {
+                    return;
+                }
+
+                $this->backoffCache->save($item->set(true)->expiresAfter($every));
+            } catch (Throwable) {
+                // The in-process throttle still applies.
+            }
+        }
+
         $this->logger?->warning(self::MESSAGE, ['reason' => $reason]);
     }
 
     /**
-     * Whether a pause is on: in memory for a persistent process, through a small cache item for the others.
+     * Interval between two exports of this process model.
+     */
+    private function interval(): int
+    {
+        return $this->spool instanceof UsageSpoolInterface && !$this->persistent ? $this->minInterval : $this->flushInterval;
+    }
+
+    /**
+     * Drops what is held and pauses; what is counted during the pause is dropped too.
+     */
+    private function stop(int $seconds): void
+    {
+        // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
+        $this->outbox = [];
+        $this->pause($seconds, self::STOP);
+    }
+
+    /**
+     * Whether a pause is on (and whether it drops what is counted): in memory for a persistent process, through a
+     * small cache item for the others.
      */
     private function backedOff(): bool
     {
@@ -414,22 +549,32 @@ final class UsageExporter implements PeriodicExporterInterface
         }
 
         try {
-            return $this->backoffCache?->hasItem($this->backoffKey) === true;
+            $item = $this->backoffCache?->getItem($this->backoffKey);
+            if ($item?->isHit() !== true) {
+                return false;
+            }
+
+            // @igor-ignore - Process-level back-off state, read from the shared pause item.
+            $this->backoffStops = $item->get() === self::STOP;
+
+            return true;
         } catch (Throwable) {
             return false;
         }
     }
 
-    private function pause(int $seconds): void
+    private function pause(int $seconds, string $kind): void
     {
         // @igor-ignore - Process-level back-off deadline of the intentionally shared aggregate.
         $this->backoffUntil = ($this->now)() + $seconds;
+        // @igor-ignore - Process-level back-off state of the intentionally shared aggregate.
+        $this->backoffStops = $kind === self::STOP;
         if (!$this->backoffCache instanceof CacheItemPoolInterface) {
             return;
         }
 
         try {
-            $this->backoffCache->save($this->backoffCache->getItem($this->backoffKey)->set(true)->expiresAfter($seconds));
+            $this->backoffCache->save($this->backoffCache->getItem($this->backoffKey)->set($kind)->expiresAfter($seconds));
         } catch (Throwable) {
             // The in-memory deadline still applies.
         }

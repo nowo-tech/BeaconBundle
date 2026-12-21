@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Usage;
 
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
+use Nowo\UserKitBundle\Security\PendingAuthenticationTokenInterface;
 use Scheb\TwoFactorBundle\Security\Authentication\Token\TwoFactorTokenInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Security\Core\Authentication\Token\NullToken;
@@ -41,6 +43,12 @@ use function str_starts_with;
 final class UsageListener implements EventSubscriberInterface
 {
     public const PENDING_ATTRIBUTE = 'nowo.authentication_pending';
+
+    /** Set by Symfony's ContextListener when the session firewall ran during the request. */
+    public const FIREWALL_RUN_ATTRIBUTE = '_security_firewall_run';
+
+    /** UserKit's pending-authentication token interface (a token pending a second step, without the attribute). */
+    public const USERKIT_PENDING_TOKEN = 'Nowo\\UserKitBundle\\Security\\PendingAuthenticationTokenInterface';
 
     /**
      * @param list<string> $ignorePaths path prefixes (`nowo_beacon.ignore_paths`)
@@ -85,15 +93,24 @@ final class UsageListener implements EventSubscriberInterface
         }
 
         $status = $event->getResponse()->getStatusCode();
-        $this->aggregator->record($route, $status, $status < 400 ? $this->person() : null);
+        $this->aggregator->record($route, $status, $status < 400 ? $this->person($request) : null);
     }
 
     /**
      * Token of the person behind the request, or null.
+     *
+     * Never starts the firewall (audit ZOP-M1): on a lazy firewall that the page did not need, reading the token here
+     * — after the session listener (−1000) saved the session — would run the context listener late, reopen and lock
+     * the session, refresh the user and write the session again at the end of the process (undoing a concurrent sign
+     * out with a non-locking handler). With a session and no firewall run, nobody is counted on that request.
      */
-    private function person(): ?string
+    private function person(Request $request): ?string
     {
         if (!$this->key instanceof UsageKey || !$this->tokenStorage instanceof TokenStorageInterface || $this->key->problem() !== null) {
+            return null;
+        }
+
+        if ($request->hasPreviousSession() && !$request->attributes->has(self::FIREWALL_RUN_ATTRIBUTE)) {
             return null;
         }
 
@@ -116,7 +133,7 @@ final class UsageListener implements EventSubscriberInterface
 
     private function isPersonToken(TokenInterface $token): bool
     {
-        if ($token instanceof NullToken || $token instanceof SwitchUserToken || $token instanceof TwoFactorTokenInterface) {
+        if ($token instanceof NullToken || $token instanceof SwitchUserToken || $token instanceof TwoFactorTokenInterface || $token instanceof PendingAuthenticationTokenInterface) {
             return false;
         }
 

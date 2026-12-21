@@ -214,4 +214,36 @@ final class UsageAggregatorTest extends TestCase
 
         self::assertSame(1, $aggregator->drain()->droppedTokens);
     }
+
+    public function testMergeAddsSpooledCountsWithTheSameBounds(): void
+    {
+        $aggregator = new UsageAggregator(2, 2, static fn (): float => self::HOUR);
+        $a          = hash('sha256', 'a', true);
+        $b          = hash('sha256', 'b', true);
+        $c          = hash('sha256', 'c', true);
+
+        $aggregator->merge(self::HOUR, 'home', 3, 1, 0, [$a, $a, 'short']);
+        $aggregator->merge(self::HOUR, 'home', 2, 0, 1, [$b, $c]);
+        $aggregator->merge(self::HOUR, "bad\x01name", 1, 0, 0, []);
+        $aggregator->merge(self::HOUR, 'third', 4, 2, 1, [$c]);
+        $aggregator->addDropped(5, 6);
+
+        $window = $aggregator->drain();
+        self::assertSame([5, 1, 1, [$a, $b]], $window->hours[self::HOUR]['home'], 'duplicates and invalid tokens skipped; the token bound applies');
+        self::assertSame([1, 0, 0, []], $window->hours[self::HOUR][UsageAggregator::INVALID_ROUTE]);
+        self::assertSame(5 + 7, $window->droppedRequests, 'the route bound applies');
+        self::assertSame(6 + 1 + 1, $window->droppedTokens);
+    }
+
+    public function testMergeKeepsThePerHourRouteBound(): void
+    {
+        $aggregator = new UsageAggregator();
+        for ($i = 0; $i <= UsageAggregator::MAX_ROUTES_PER_HOUR; ++$i) {
+            $aggregator->merge(self::HOUR, 'r' . $i, 1, 0, 0, []);
+        }
+
+        $window = $aggregator->drain();
+        self::assertCount(UsageAggregator::MAX_ROUTES_PER_HOUR, $window->hours[self::HOUR]);
+        self::assertSame(1, $window->droppedRequests);
+    }
 }

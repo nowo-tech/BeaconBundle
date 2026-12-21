@@ -22,12 +22,14 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function array_shift;
+use function count;
 use function date_default_timezone_get;
 use function date_default_timezone_set;
 use function gmdate;
 use function gzdecode;
 use function hash;
 use function implode;
+use function in_array;
 use function is_array;
 use function json_decode;
 use function print_r;
@@ -247,7 +249,7 @@ final class UsageExporterTest extends TestCase
         $other->flush();
         $this->time += 299;
         $other->flush();
-        self::assertCount(3, $this->requests, 'an unreadable Retry-After waits one flush interval');
+        self::assertCount(3, $this->requests, 'an unreadable Retry-After waits five minutes');
         ++$this->time;
         $other->flush();
         self::assertCount(4, $this->requests);
@@ -260,17 +262,25 @@ final class UsageExporterTest extends TestCase
         self::assertCount(6, $this->requests, 'Retry-After is capped at one hour');
     }
 
-    public function testServerErrorsAreRetriedWithTheSameIdThenDropped(): void
+    public function testServerErrorsAreRetriedWithTheSameIdAndBackOffThenDropped(): void
     {
         $exporter = $this->exporter([503, 'error', 500, 200]);
         $this->hit();
 
-        for ($i = 0; $i < 4; ++$i) {
-            $exporter->flush();
-            $this->time += 300;
-        }
+        $exporter->flush();
+        $this->time += 300;
+        $exporter->flush();
+        self::assertCount(2, $this->requests, 'second attempt after one interval');
+        $this->time += 599;
+        $exporter->flush();
+        self::assertCount(2, $this->requests, 'third attempt only after two intervals');
+        ++$this->time;
+        $exporter->flush();
+        self::assertCount(3, $this->requests);
+        $this->time += 3600;
+        $exporter->flush();
 
-        self::assertCount(3, $this->requests, 'never in a loop: one attempt per flush, then dropped');
+        self::assertCount(3, $this->requests, 'never in a loop: at most three attempts, then dropped');
         self::assertSame($this->batchId(0), $this->batchId(1));
         self::assertSame($this->batchId(0), $this->batchId(2));
         self::assertSame(0, $exporter->pendingBatches());
@@ -281,50 +291,51 @@ final class UsageExporterTest extends TestCase
         self::assertStringNotContainsString('beacon.example.test', $logs);
     }
 
-    public function testA401StopsSendingForADayAndDropsTheBatch(): void
+    public function testA401DropsEverythingAndPausesForAnHour(): void
     {
-        $exporter = $this->exporter([401, 200]);
-        $this->hit();
-        $exporter->flush();
-        self::assertSame(0, $exporter->pendingBatches());
+        foreach ([401 => 'Usage feature is off', 403 => 'ingest disabled'] as $status => $reason) {
+            $this->requests = [];
+            $exporter       = $this->exporter([$status, 200]);
+            $this->hit();
+            $exporter->flush();
+            self::assertSame(0, $exporter->pendingBatches());
 
-        $this->hit();
-        $this->time += UsageExporter::STOP_SECONDS - 1;
-        $exporter->flush();
-        self::assertCount(1, $this->requests);
+            $this->hit('counted_during_the_pause');
+            $this->time += UsageExporter::STOP_SHORT_SECONDS - 1;
+            $exporter->flush();
+            self::assertCount(1, $this->requests);
+            self::assertTrue($this->aggregator->isEmpty(), 'Beacon would refuse what is counted during the pause: dropped');
 
-        ++$this->time;
-        $exporter->flush();
-        self::assertCount(2, $this->requests);
-        self::assertStringContainsString('Usage feature is off', print_r($this->logger->records, true));
+            ++$this->time;
+            $exporter->flush();
+            self::assertCount(1, $this->requests, 'nothing kept for after the pause');
+            $this->hit('home');
+            $exporter->flush();
+            self::assertCount(2, $this->requests);
+            self::assertSame('home', $this->payload(1)['hours'][0]['routes'][0]['route']);
+            self::assertStringContainsString($reason, print_r($this->logger->records, true));
+            $this->time += 3600;
+        }
     }
 
-    public function testA404MeansABeaconWithoutTheUsageRoute(): void
+    public function testA404Or405PausesForADay(): void
     {
-        $exporter = $this->exporter([404]);
-        $this->hit();
-        $exporter->flush();
-        $this->time += 3600;
-        $this->hit();
-        $exporter->flush();
+        foreach ([404, 405] as $status) {
+            $this->requests = [];
+            $exporter       = $this->exporter([$status, 200]);
+            $this->hit();
+            $exporter->flush();
+            $this->time += UsageExporter::STOP_LONG_SECONDS - 1;
+            $this->hit();
+            $exporter->flush();
+            self::assertCount(1, $this->requests);
+            ++$this->time;
+            $this->hit();
+            $exporter->flush();
+            self::assertCount(2, $this->requests);
+        }
 
-        self::assertCount(1, $this->requests);
         self::assertStringContainsString('Beacon older than 1.219', print_r($this->logger->records, true));
-    }
-
-    public function testA403PausesForAnHour(): void
-    {
-        $exporter = $this->exporter([403, 200]);
-        $this->hit();
-        $exporter->flush();
-        self::assertSame(0, $exporter->pendingBatches());
-        $this->hit();
-        $this->time += UsageExporter::DISABLED_SECONDS - 1;
-        $exporter->flush();
-        self::assertCount(1, $this->requests);
-        ++$this->time;
-        $exporter->flush();
-        self::assertCount(2, $this->requests);
     }
 
     public function testThePauseIsSharedThroughTheCachePerTargetAndDeploy(): void
@@ -337,6 +348,7 @@ final class UsageExporterTest extends TestCase
         $this->exporter([], $cache)->flush();
         self::assertCount(1, $this->requests, 'another process of the same deploy waits too');
 
+        $this->hit();
         $this->exporter([], $cache, self::DSN, 'app|1.1')->flush();
         self::assertCount(2, $this->requests, 'a new deploy starts again');
 
@@ -369,66 +381,53 @@ final class UsageExporterTest extends TestCase
         self::assertCount(2, $this->requests);
     }
 
-    public function testA413SplitsTheBatchForTheNextFlush(): void
+    public function testA413Or422DropsTheBatchNeverRetriedOrSplitAndLogsTheStatusOncePerHour(): void
     {
-        $exporter = $this->exporter([413]);
+        $exporter = $this->exporter([413, [422, [], 'invalid usage payload: alice@example.test'], 413, 200]);
         for ($i = 0; $i < 40; ++$i) {
             $this->hit('route_' . $i, 200, 'p' . $i);
         }
 
         $exporter->flush();
-        self::assertCount(1, $this->requests);
-        $parts = $exporter->pendingBatches();
-        self::assertGreaterThan(1, $parts);
-        $refused = $this->batchId(0);
-
+        self::assertSame(0, $exporter->pendingBatches(), 'a 413 is never retried or split');
+        $this->hit();
         $exporter->flush();
-        self::assertCount(1 + $parts, $this->requests, 'the parts go at the next flush');
-        $ids    = [$refused => true];
-        $routes = [];
-        for ($i = 1; $i <= $parts; ++$i) {
-            self::assertArrayNotHasKey($this->batchId($i), $ids, 'each part has a new id');
-            $ids[$this->batchId($i)] = true;
-            $routes                  = [...$routes, ...$this->payload($i)['hours'][0]['routes']];
-        }
+        $this->time += UsageExporter::REFUSED_LOG_SECONDS - 1;
+        $this->hit();
+        $exporter->flush();
+        self::assertCount(3, $this->requests, 'each refused batch was sent once');
+        self::assertNotSame($this->batchId(0), $this->batchId(2));
 
-        self::assertCount(40, $routes);
-        self::assertSame(0, $exporter->pendingBatches());
-
-        $single = $this->exporter([413]);
-        $this->hit('home', 200, null);
-        $single->flush();
-        self::assertSame(0, $single->pendingBatches(), 'a batch that cannot be split is dropped');
-        self::assertStringContainsString('cannot be split', print_r($this->logger->records, true));
+        ++$this->time;
+        $this->hit();
+        $exporter->flush();
+        $reasons = array_column(array_column($this->logger->records, 'context'), 'reason');
+        self::assertSame(['HTTP 413', 'HTTP 422'], $reasons, 'once per hour per status, the status only (never Beacon\'s text)');
+        self::assertCount(4, $this->requests);
     }
 
-    public function testA422IsLoggedOnceWithBeaconsFixedTextAndDropped(): void
+    public function testTheRefusedLogIsSharedAcrossProcessesThroughTheCache(): void
     {
-        $text     = 'invalid usage payload: an hour is in the future or more than 48 hours old';
-        $exporter = $this->exporter([[422, [], $text], [422, [], $text], [422, [], 'alice@example.test was refused']]);
+        $cache = new ArrayAdapter();
         $this->hit();
-        $exporter->flush();
+        $this->exporter([413], $cache)->flush();
         $this->hit();
-        $exporter->flush();
-        $this->time += 300;
-        $this->hit();
-        $exporter->flush();
+        $this->exporter([413], $cache)->flush();
 
-        self::assertCount(3, $this->requests, 'a refused batch is never resent');
-        self::assertSame(0, $exporter->pendingBatches());
-        $reasons = array_column(array_column($this->logger->records, 'context'), 'reason');
-        self::assertSame(['HTTP 422: ' . $text, 'HTTP 422'], $reasons, 'once per interval; a text that is not Beacon\'s fixed one is not logged');
+        self::assertCount(2, $this->requests);
+        self::assertCount(1, $this->logger->records, 'a second process within the hour stays silent');
     }
 
     public function testTheLogThrottleIsBounded(): void
     {
-        $answers = [];
-        for ($i = 0; $i < 33; ++$i) {
-            $answers[] = [422, [], 'invalid usage payload: rule ' . $i];
+        $statuses = [];
+        for ($status = 400; count($statuses) < 33; ++$status) {
+            if (!in_array($status, [401, 403, 404, 405, 408, 429], true)) {
+                $statuses[] = $status;
+            }
         }
 
-        $answers[] = [422, [], 'invalid usage payload: rule 0'];
-        $exporter  = $this->exporter($answers);
+        $exporter = $this->exporter([...$statuses, 400]);
         for ($i = 0; $i < 34; ++$i) {
             $this->hit();
             $exporter->flush();

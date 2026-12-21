@@ -9,6 +9,8 @@ use Nowo\BeaconBundle\DependencyInjection\Compiler\UsageTokenStoragePass;
 use Nowo\BeaconBundle\DependencyInjection\Configuration;
 use Nowo\BeaconBundle\DependencyInjection\NowoBeaconExtension;
 use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolFactory;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
 use Nowo\BeaconBundle\Usage\UsageAggregator;
 use Nowo\BeaconBundle\Usage\UsageExporter;
 use Nowo\BeaconBundle\Usage\UsageKey;
@@ -19,8 +21,12 @@ use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
+use Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag;
 use Symfony\Component\DependencyInjection\Reference;
 
+use function array_slice;
+use function json_encode;
 use function str_starts_with;
 
 #[CoversClass(Configuration::class)]
@@ -39,10 +45,14 @@ final class UsageConfigurationTest extends TestCase
             'enabled'        => false,
             'people'         => false,
             'key'            => null,
+            'token_period'   => 'month',
             'person_filter'  => null,
             'flush_interval' => 300,
+            'min_interval'   => 60,
+            'shared_store'   => 'auto',
+            'spool_dir'      => '%kernel.cache_dir%/nowo_beacon_usage',
             'process'        => 'auto',
-            'timeout'        => 2.0,
+            'timeout'        => 1.0,
             'max_routes'     => 2000,
             'max_people'     => 20000,
         ], $usage);
@@ -79,6 +89,31 @@ final class UsageConfigurationTest extends TestCase
         }
     }
 
+    public function testTurningUsageOrPeopleOffWithTheKeyLeftInPlaceStillBuilds(): void
+    {
+        $_SERVER['BEACON_USAGE_KEY'] = 'test-only-usage-key-0123456789-fake-ABCDEF';
+        foreach ([['enabled' => false, 'people' => true], ['enabled' => true, 'people' => false]] as $usage) {
+            $container = new ContainerBuilder(new EnvPlaceholderParameterBag());
+            $container->setParameter('kernel.environment', 'prod');
+            $container->setParameter('kernel.debug', false);
+            $container->setParameter('kernel.project_dir', '/srv/app');
+            $container->setParameter('kernel.cache_dir', '/srv/app/var/cache/prod');
+            $container->registerExtension(new NowoBeaconExtension());
+            $container->loadFromExtension('nowo_beacon', ['dsn' => self::DSN, 'usage' => ['key' => '%env(BEACON_USAGE_KEY)%', ...$usage]]);
+            $container->getCompilerPassConfig()->setRemovingPasses([]);
+            $container->getCompilerPassConfig()->setAfterRemovingPasses([]);
+            // As a kernel compiles: env placeholders stay placeholders.
+            $container->compile(false);
+            $code = (new PhpDumper($container))->dump();
+
+            self::assertIsString($code, 'no "environment variables are never used" (ZOP-L1)');
+            self::assertStringNotContainsString('test-only', $code, 'only the placeholder is dumped, never the value');
+            self::assertStringContainsString('BEACON_USAGE_KEY', $code);
+        }
+
+        unset($_SERVER['BEACON_USAGE_KEY']);
+    }
+
     public function testCountsWithoutPeopleNeedNoKeyAndNoSecurity(): void
     {
         $container = $this->load(['enabled' => true, 'flush_interval' => 60, 'timeout' => 1.5, 'max_routes' => 100, 'process' => 'persistent']);
@@ -102,6 +137,39 @@ final class UsageConfigurationTest extends TestCase
         self::assertSame(MetricsFlushListener::class, $flush->getClass());
         self::assertEquals(new Reference(UsageExporter::class), $flush->getArgument('$exporter'));
         self::assertSame('persistent', $flush->getArgument('$process'));
+        self::assertFalse($container->hasDefinition(UsageSpoolInterface::class), 'a persistent process keeps its counts in memory');
+        self::assertNull($exporter->getArgument('$spool'));
+    }
+
+    public function testClassicProcessesShareTheirCountsThroughTheSpool(): void
+    {
+        $container = new ContainerBuilder();
+        $key       = self::env($container, 'BEACON_USAGE_KEY');
+        $this->load(['enabled' => true, 'people' => true, 'key' => $key, 'min_interval' => 30, 'shared_store' => 'file', 'spool_dir' => '/var/spool/app', 'max_people' => 10], self::DSN, $container);
+
+        $exporter = $container->getDefinition(UsageExporter::class);
+        self::assertEquals(new Reference(UsageSpoolInterface::class), $exporter->getArgument('$spool'));
+        self::assertSame(30, $exporter->getArgument('$minInterval'));
+        $spool = $container->getDefinition(UsageSpoolInterface::class);
+        self::assertSame([UsageSpoolFactory::class, 'create'], $spool->getFactory());
+        self::assertEquals(['$store' => 'file', '$dir' => '/var/spool/app', '$key' => new Reference(UsageKey::class), '$maxRoutes' => 2000, '$maxTokens' => 10], array_slice($spool->getArguments(), 0, 5));
+        self::assertFalse($spool->isPublic());
+
+        $counts = $this->load(['enabled' => true]);
+        self::assertNull($counts->getDefinition(UsageSpoolInterface::class)->getArgument('$key'), 'without people there is no key and no token');
+        self::assertSame(0, $counts->getDefinition(UsageSpoolInterface::class)->getArgument('$maxTokens'));
+    }
+
+    public function testIntervalsAboveAnHourOrAnUnknownStoreAreRefused(): void
+    {
+        foreach ([['min_interval' => 0], ['min_interval' => 3601], ['shared_store' => 'redis'], ['spool_dir' => '']] as $usage) {
+            try {
+                $this->load(['enabled' => true, ...$usage]);
+                self::fail('refused: ' . json_encode($usage));
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
     }
 
     public function testPeopleWireTheKeyTheTokenStorageAndThePort(): void
@@ -125,7 +193,7 @@ final class UsageConfigurationTest extends TestCase
     {
         $this->expectException(InvalidConfigurationException::class);
         $this->expectExceptionMessage('never a literal value');
-        $this->load(['enabled' => true, 'people' => true, 'key' => 'test-usage-key-not-a-real-secret-000000']);
+        $this->load(['enabled' => true, 'people' => true, 'key' => 'test-only-usage-key-0123456789-fake-ABCDEF']);
     }
 
     public function testANonStringKeyIsRefused(): void

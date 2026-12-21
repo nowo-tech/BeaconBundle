@@ -62,6 +62,8 @@ final class BeaconUsageRules
         $utc     = new DateTimeZone('UTC');
         $current = $now->setTimezone($utc)->setTime((int) $now->setTimezone($utc)->format('G'), 0);
         $oldest  = $current->modify('-48 hours');
+        // Beacon 1.219: an hour may start up to 5 minutes after Beacon's clock.
+        $ahead   = $now->setTimezone($utc)->modify('+5 minutes');
         $entries = 0;
         $tokens  = 0;
         foreach ($hours as $hour) {
@@ -70,7 +72,7 @@ final class BeaconUsageRules
             }
 
             $start = DateTimeImmutable::createFromFormat('!Y-m-d\TH', substr($hour['hour'], 0, 13), $utc);
-            if ($start === false || $start > $current || $start < $oldest) {
+            if ($start === false || $start > $ahead || $start < $oldest) {
                 throw new RuntimeException('422 hour out of range');
             }
 
