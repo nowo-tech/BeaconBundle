@@ -11,7 +11,9 @@ use Nowo\BeaconBundle\Usage\UsageBatch;
 use Nowo\BeaconBundle\Usage\UsageWindow;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use Psr\Cache\CacheItemPoolInterface;
 use RuntimeException;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 
 use function array_column;
 use function array_filter;
@@ -25,6 +27,7 @@ use function fclose;
 use function file_exists;
 use function file_get_contents;
 use function file_put_contents;
+use function fileowner;
 use function fileperms;
 use function filesize;
 use function flock;
@@ -42,6 +45,7 @@ use function random_bytes;
 use function rename;
 use function rmdir;
 use function str_repeat;
+use function symlink;
 use function sys_get_temp_dir;
 use function time;
 use function touch;
@@ -88,9 +92,9 @@ final class FileUsageSpoolTest extends TestCase
         @rmdir($dir);
     }
 
-    private function spool(int $maxBytes = 8388608, ?float $now = null, string $namespace = self::NS): FileUsageSpool
+    private function spool(int $maxBytes = 8388608, ?float $now = null, string $namespace = self::NS, ?CacheItemPoolInterface $warnings = null, ?int $owner = null): FileUsageSpool
     {
-        return new FileUsageSpool($this->base, $namespace, 2000, 20000, $maxBytes, $this->logger, $now === null ? null : static fn (): float => $now);
+        return new FileUsageSpool($this->base, $namespace, 2000, 20000, $maxBytes, $this->logger, $now === null ? null : static fn (): float => $now, $warnings, $owner === null ? null : static fn (): int => $owner);
     }
 
     private function dir(): string
@@ -154,7 +158,8 @@ final class FileUsageSpoolTest extends TestCase
         }
 
         self::assertSame(0700, fileperms($this->dir()) & 0777);
-        foreach ([FileUsageSpool::LOG, FileUsageSpool::OUTBOX, FileUsageSpool::LAST] as $file) {
+        $this->spool(1)->push(self::window('home', 1));
+        foreach ([FileUsageSpool::LOG, FileUsageSpool::OUTBOX, FileUsageSpool::LAST, FileUsageSpool::LOCK, FileUsageSpool::DROPPED] as $file) {
             self::assertSame(0600, fileperms($this->dir() . '/' . $file) & 0777, $file);
         }
 
@@ -165,36 +170,97 @@ final class FileUsageSpoolTest extends TestCase
         self::assertSame(0700, fileperms($this->dir()) & 0777, 'a directory others could read is closed first');
     }
 
-    public function testASpoolThatCannotBeCreatedCountsNothingAndSaysWhy(): void
+    public function testOnlyAProcessWithCountsCreatesTheDirectory(): void
     {
-        chmod($this->base, 0500);
         $spool = $this->spool();
-        $spool->push(self::window('home', 1));
-        $spool->push(self::window('home', 1));
-
-        self::assertFalse($spool->due(time(), 60));
+        self::assertFalse($spool->due(time(), 60), 'nothing to do');
         self::assertFalse($spool->lock());
-        self::assertFalse(is_dir($this->dir()));
-        self::assertSame(['the spool directory cannot be created with owner-only access'], array_column(array_column($this->logger->records, 'context'), 'reason'), 'checked once per process');
+        $spool->push(new UsageWindow([], 0, 0));
+        self::assertFalse(is_dir($this->dir()), 'a console command (no counts) never creates the directory (ZOQ-L1)');
+        self::assertSame([], $this->logger->records);
+
+        $spool->push(self::window('home', 1));
+        self::assertTrue(is_dir($this->dir()));
+        self::assertTrue($spool->due(time(), 60));
     }
 
-    public function testAFullSpoolKeepsOnlyWhatOverflowsAsDropped(): void
+    public function testADirectoryOfAnotherUserIsRefusedAndTheWarningIsThrottledAcrossProcesses(): void
+    {
+        $this->spool()->push(self::window('home', 1));
+        $warnings = new ArrayAdapter();
+        $other    = (int) fileowner($this->dir()) + 1;
+        for ($request = 0; $request < 5; ++$request) {
+            $spool = $this->spool(warnings: $warnings, owner: $other);
+            $spool->push(self::window('home', 1));
+            self::assertFalse($spool->due(time(), 60));
+            self::assertFalse($spool->lock());
+        }
+
+        self::assertSame(['the spool directory is not usable: spool_dir must belong to the PHP process user, be writable and closed to others'], array_column(array_column($this->logger->records, 'context'), 'reason'), 'one warning for five requests');
+        $spool = $this->spool();
+        self::assertTrue($spool->lock());
+        self::assertSame(['home' => 1], self::totals([$spool->claim(self::encode())[0]->body])[0], 'nothing was written by the refused processes');
+        $spool->unlock();
+    }
+
+    public function testAReadOnlySpoolDirCountsNothingAndSaysWhyOnce(): void
+    {
+        chmod($this->base, 0500);
+        $warnings = new ArrayAdapter();
+        for ($request = 0; $request < 3; ++$request) {
+            $spool = $this->spool(warnings: $warnings);
+            $spool->push(self::window('home', 1));
+            $spool->push(self::window('home', 1));
+            self::assertFalse($spool->due(time(), 60));
+            self::assertFalse($spool->lock());
+        }
+
+        self::assertFalse(is_dir($this->dir()));
+        self::assertCount(1, $this->logger->records, 'throttled across processes');
+
+        chmod($this->base, 0700);
+        mkdir($this->dir(), 0700);
+        chmod($this->dir(), 0500);
+        $this->spool()->push(self::window('home', 1));
+        self::assertCount(2, $this->logger->records, 'a read-only namespace directory is refused too');
+    }
+
+    public function testABrokenDroppedCounterOrWarningCacheIsLoggedNeverThrown(): void
+    {
+        $this->spool()->push(self::window('home', 1));
+        mkdir($this->dir() . '/' . FileUsageSpool::DROPPED, 0700);
+        $warnings = $this->createStub(CacheItemPoolInterface::class);
+        $warnings->method('getItem')->willThrowException(new RuntimeException('cache down'));
+        $spool = $this->spool(1, warnings: $warnings);
+        $spool->push(self::window('home', 1));
+        $spool->push(self::window('home', 1));
+        rmdir($this->dir() . '/' . FileUsageSpool::DROPPED);
+
+        self::assertSame(['the spool file cannot be opened'], array_column(array_column($this->logger->records, 'context'), 'reason'), 'once per process when the cache fails');
+    }
+
+    public function testAFullSpoolReportsEveryOverflowInDropped(): void
     {
         $spool = $this->spool(300);
         $spool->push(self::window('home', 2, ['alice']));
-        $spool->push(self::window(str_repeat('long_route_', 20), 5, ['bob', 'carol']));
+        for ($i = 0; $i < 2000; ++$i) {
+            $this->spool(300)->push(self::window(str_repeat('long_route_', 20), 5, ['bob', 'carol']));
+        }
 
+        self::assertLessThan(300, (int) filesize($this->dir() . '/' . FileUsageSpool::LOG), 'bounded');
+        self::assertLessThan(64, (int) filesize($this->dir() . '/' . FileUsageSpool::DROPPED), 'one counter, not a line per overflow');
+        $spool->lock();
         $batches                     = $spool->claim(self::encode());
         [$ok, $tokens, , , $dropped] = self::totals([$batches[0]->body]);
         self::assertSame(['home' => 2], $ok);
         self::assertCount(1, $tokens);
-        self::assertSame(5, $dropped);
-        self::assertStringContainsString('"tokens":2', $batches[0]->body);
+        self::assertSame(10000, $dropped, 'all 2 000 overflows are reported (ZOQ-L3)');
+        self::assertStringContainsString('"tokens":4000', $batches[0]->body);
 
         $spool->saveOutbox([]);
-        file_put_contents($this->dir() . '/' . FileUsageSpool::LOG, str_repeat('x', 300 + FileUsageSpool::DROPPED_ROOM + 1));
         $spool->push(self::window('home', 1));
-        self::assertSame(300 + FileUsageSpool::DROPPED_ROOM + 1, (int) filesize($this->dir() . '/' . FileUsageSpool::LOG), 'bounded: past the room for dropped lines nothing is written');
+        self::assertSame(['home' => 1], self::totals([$spool->claim(self::encode())[0]->body])[0], 'the counter was reset by the claim');
+        $spool->unlock();
     }
 
     public function testAProcessCrashingAfterTheClaimLeavesTheBatchesWithTheirIds(): void
@@ -363,6 +429,9 @@ final class FileUsageSpoolTest extends TestCase
         $old->unlock();
         mkdir($this->base . '/not-a-spool', 0700);
         file_put_contents($this->base . '/not-a-spool/keep', 'x');
+        mkdir($this->base . '/elsewhere', 0700);
+        file_put_contents($this->base . '/elsewhere/' . FileUsageSpool::LOCK, 'x');
+        symlink($this->base . '/elsewhere', $this->base . '/kbbbbbbbbbbbbbbbb');
 
         $spool = $this->spool(now: $now);
         $spool->push(self::window('fresh', 1));
@@ -373,11 +442,14 @@ final class FileUsageSpoolTest extends TestCase
         self::assertSame(['fresh' => 1], self::totals([$batches[0]->body])[0], 'files older than 48 hours are deleted unread');
         self::assertFalse(is_dir($this->base . '/kaaaaaaaaaaaaaaaa'), 'the spool of the old key is gone');
         self::assertTrue(is_file($this->base . '/not-a-spool/keep'), 'nothing else is touched');
+        self::assertTrue(is_file($this->base . '/elsewhere/' . FileUsageSpool::LOCK), 'a link is never followed (ZOQ-I2)');
+        unlink($this->base . '/kbbbbbbbbbbbbbbbb');
     }
 
     public function testDueFollowsTheLastFlushOfAnyProcess(): void
     {
         $spool = $this->spool();
+        $spool->push(self::window('home', 1));
         self::assertTrue($spool->due(1000.0, 60), 'never flushed');
         $spool->flushed(1000.0);
         $spool->flushed(1000.0);

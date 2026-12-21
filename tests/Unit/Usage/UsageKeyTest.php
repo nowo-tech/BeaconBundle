@@ -84,6 +84,12 @@ final class UsageKeyTest extends TestCase
         self::assertNotSame($namespace, (new UsageKey(self::KEY . 'rotated', null, null, self::source()))->spoolNamespace(), 'a rotated key gets another store');
         self::assertNotSame($namespace, (new UsageKey(self::KEY, null, null, self::source('43')))->spoolNamespace(), 'another project too');
         self::assertSame('counts', (new UsageKey(null))->spoolNamespace());
+
+        $december = new UsageKey(self::KEY, null, null, self::source(), UsageKey::PERIOD_MONTH, static fn (): float => 1798761599.0);
+        $january  = new UsageKey(self::KEY, null, null, self::source(), UsageKey::PERIOD_MONTH, static fn (): float => 1798761600.0);
+        self::assertNotSame($december->token('alice@example.test'), $january->token('alice@example.test'));
+        self::assertSame($december->spoolNamespace(), $january->spoolNamespace(), 'a new month keeps the store (ZOQ-L2)');
+        self::assertMatchesRegularExpression('/^k[0-9a-f]{16}$/', (new UsageKey(self::KEY))->spoolNamespace(), 'without a DSN source (tests)');
     }
 
     public function testAKeyThatIsNotRandomIsRefused(): void

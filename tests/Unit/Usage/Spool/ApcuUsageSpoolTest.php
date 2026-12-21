@@ -95,21 +95,26 @@ final class ApcuUsageSpoolTest extends TestCase
         self::assertFalse(apcu_exists($this->key('outbox')));
     }
 
-    public function testAFullSpoolKeepsOnlyWhatOverflowsAsDropped(): void
+    public function testAFullSpoolReportsEveryOverflowInDropped(): void
     {
         $spool = $this->spool(300);
         $spool->push(self::window('home', 2, ['alice']));
-        $spool->push(self::window(str_repeat('long_route_', 20), 5, ['bob', 'carol']));
+        for ($i = 0; $i < 2000; ++$i) {
+            $this->spool(300)->push(self::window(str_repeat('long_route_', 20), 5, ['bob', 'carol']));
+        }
+
+        self::assertLessThanOrEqual(300, apcu_fetch($this->key('bytes')), 'bounded');
         $batches                     = $spool->claim(self::encode());
         [$ok, $tokens, , , $dropped] = self::totals([$batches[0]->body]);
         self::assertSame(['home' => 2], $ok);
         self::assertCount(1, $tokens);
-        self::assertSame(5, $dropped);
+        self::assertSame(10000, $dropped, 'all 2 000 overflows are reported (ZOQ-L3)');
+        self::assertStringContainsString('"tokens":4000', $batches[0]->body);
+        self::assertSame(0, apcu_fetch($this->key('dropped_requests')));
 
         $spool->saveOutbox([]);
-        apcu_store($this->key('bytes'), 300 + 65536 + 1);
         $spool->push(self::window('home', 1));
-        self::assertSame([], $spool->claim(self::encode()), 'bounded: past the room for dropped lines nothing is stored');
+        self::assertSame(['home' => 1], self::totals([$spool->claim(self::encode())[0]->body])[0], 'the counters were reset by the claim');
     }
 
     public function testACrashBeforeOrAfterTheOutboxLosesNothingAndSendsNothingTwice(): void

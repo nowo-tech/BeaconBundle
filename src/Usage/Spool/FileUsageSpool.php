@@ -9,6 +9,7 @@ use JsonException;
 use Nowo\BeaconBundle\Usage\UsageAggregator;
 use Nowo\BeaconBundle\Usage\UsageBatch;
 use Nowo\BeaconBundle\Usage\UsageWindow;
+use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -17,32 +18,44 @@ use function bin2hex;
 use function chmod;
 use function clearstatcache;
 use function fclose;
+use function fflush;
 use function file_get_contents;
 use function file_put_contents;
 use function filemtime;
+use function fileowner;
 use function fileperms;
 use function filesize;
 use function flock;
 use function fopen;
 use function fstat;
+use function ftruncate;
+use function function_exists;
 use function fwrite;
 use function glob;
+use function hash;
 use function is_array;
 use function is_dir;
 use function is_file;
+use function is_link;
 use function is_string;
+use function is_writable;
 use function json_decode;
 use function json_encode;
+use function max;
 use function microtime;
 use function mkdir;
+use function posix_geteuid;
 use function preg_match;
 use function random_bytes;
 use function rename;
+use function rewind;
 use function rmdir;
+use function sscanf;
 use function stat;
 use function str_starts_with;
 use function stream_get_contents;
 use function strlen;
+use function substr;
 use function touch;
 use function unlink;
 
@@ -56,15 +69,19 @@ use const LOCK_UN;
 /**
  * {@see UsageSpoolInterface} in files, for hosts without APCu: `<base>/<namespace>/` (mode 0700, files 0600).
  *
+ * - The directory is created only by a process with counts to add (never by `due()` / `lock()`, so a console command
+ *   run as another user does not create it), and used only when it belongs to this process's user, is writable and
+ *   closed to others; otherwise one warning (throttled across processes) and nothing is stored.
  * - `spool.log`: processes append their counts as {@see SpoolLines} under `flock`; a writer that finds the file renamed
- *   under it (a claim) writes to the new one. Above `$maxBytes` only a `dropped` line is added, so the overflow is
- *   reported; past a further 64 KiB nothing is written.
+ *   under it (a claim) writes to the new one. Above `$maxBytes` the overflow goes to the `dropped` counter (one small
+ *   file under its own `flock`), so all of it is reported.
  * - Claim (under the `lock` file's `flock`): `spool.log` is renamed `claim-<id>.log`, every claim file is read (after
  *   waiting for a writer still appending), the batches are written to `outbox.json` together with the names of the
  *   claim files they came from, and only then are the claim files removed. After a crash, an outbox removes the claim
  *   files it names before it is sent again (same batch ids), and leftover claim files are claimed: nothing is sent
  *   twice or lost.
- * - Files older than 48 hours, and the directories of other namespaces (another usage key), are removed on claim.
+ * - Files older than 48 hours, and the directories of other namespaces (another usage key or project) owned by this
+ *   user, are removed on claim; links are never followed.
  *
  * @internal
  */
@@ -80,16 +97,25 @@ final class FileUsageSpool implements UsageSpoolInterface
 
     public const MAX_AGE = 172800;
 
-    /** Room above `$maxBytes` for `dropped` lines. */
-    public const DROPPED_ROOM = 65536;
+    /** Counter of what did not fit: `<requests> <tokens>`, updated under its own `flock`. */
+    public const DROPPED = 'dropped';
+
+    /** Spool warnings are logged at most once per this many seconds, across processes when a cache is given. */
+    public const WARNING_SECONDS = 3600;
 
     public const NAMESPACE_PATTERN = '/^(counts|k[0-9a-f]{16})$/';
 
-    private const FILE_PATTERN = '/^(claim-[0-9a-f]{16}\.log|\.tmp-[0-9a-f]{16}|outbox\.json|spool\.log|last|lock)$/';
+    private const FILE_PATTERN = '/^(claim-[0-9a-f]{16}\.log|\.tmp-[0-9a-f]{16}|outbox\.json|spool\.log|last|lock|dropped)$/';
 
     private readonly string $dir;
 
-    private ?bool $ready = null;
+    private bool $ready = false;
+
+    /** @var array<string, true> reasons already logged by this process */
+    private array $warned = [];
+
+    /** @var Closure(): ?int */
+    private readonly Closure $owner;
 
     /** @var resource|null */
     private $lock;
@@ -99,6 +125,8 @@ final class FileUsageSpool implements UsageSpoolInterface
 
     /**
      * @param (Closure(): float)|null $now Unix time in seconds; injectable for tests
+     * @param CacheItemPoolInterface|null $warnings throttles the spool warning across processes
+     * @param (Closure(): ?int)|null $owner effective user id of this process (null: unknown); injectable for tests
      */
     public function __construct(
         private readonly string $baseDir,
@@ -108,14 +136,18 @@ final class FileUsageSpool implements UsageSpoolInterface
         private readonly int $maxBytes = 8388608,
         private readonly ?LoggerInterface $logger = null,
         ?Closure $now = null,
+        private readonly ?CacheItemPoolInterface $warnings = null,
+        ?Closure $owner = null,
     ) {
-        $this->dir = $baseDir . '/' . $namespace;
-        $this->now = $now ?? static fn (): float => microtime(true);
+        $this->dir   = $baseDir . '/' . $namespace;
+        $this->now   = $now ?? static fn (): float => microtime(true);
+        $this->owner = $owner ?? static fn (): ?int => function_exists('posix_geteuid') ? posix_geteuid() : null;
     }
 
     public function push(UsageWindow $window): void
     {
-        if ($window->isEmpty() || !$this->ready()) {
+        // Only a process with counts creates the directory (audit ZOQ-L1): a console command never does.
+        if ($window->isEmpty() || !$this->ready(true)) {
             return;
         }
 
@@ -125,12 +157,11 @@ final class FileUsageSpool implements UsageSpoolInterface
             clearstatcache(true, $path);
             $size = is_file($path) ? (int) filesize($path) : 0;
             if ($size + strlen($lines) > $this->maxBytes) {
-                if ($size > $this->maxBytes + self::DROPPED_ROOM) {
-                    return;
-                }
-
+                // Full: one counter for every overflow, so all of it is reported (audit ZOQ-L3).
                 [$requests, $tokens] = SpoolLines::totals($window);
-                $lines               = SpoolLines::dropped($requests, $tokens);
+                $this->addDropped($requests, $tokens);
+
+                return;
             }
 
             $this->append($path, $lines);
@@ -141,7 +172,7 @@ final class FileUsageSpool implements UsageSpoolInterface
 
     public function due(float $now, int $interval): bool
     {
-        if (!$this->ready()) {
+        if (!$this->ready(false)) {
             return false;
         }
 
@@ -154,13 +185,19 @@ final class FileUsageSpool implements UsageSpoolInterface
 
     public function lock(): bool
     {
-        if (!$this->ready()) {
+        if (!$this->ready(false)) {
             return false;
         }
 
-        $handle = @fopen($this->dir . '/' . self::LOCK, 'c');
+        $path    = $this->dir . '/' . self::LOCK;
+        $created = !is_file($path);
+        $handle  = @fopen($path, 'c');
         if ($handle === false) {
             return false;
+        }
+
+        if ($created) {
+            @chmod($path, 0600);
         }
 
         if (!flock($handle, LOCK_EX | LOCK_NB)) {
@@ -199,6 +236,7 @@ final class FileUsageSpool implements UsageSpoolInterface
             return $outbox['batches'];
         }
 
+        $this->claimDropped();
         $log = $this->dir . '/' . self::LOG;
         if (is_file($log)) {
             @rename($log, $this->dir . '/claim-' . bin2hex(random_bytes(8)) . '.log');
@@ -254,33 +292,101 @@ final class FileUsageSpool implements UsageSpoolInterface
     }
 
     /**
-     * Creates the directory (0700) once per process; refuses one that others can read and that cannot be fixed.
+     * Whether the directory is usable: it exists (created with mode 0700 only when `$create`), belongs to this process's
+     * user, is writable and closed to others (a directory others can read is closed first). Checked until it holds.
      */
-    private function ready(): bool
+    private function ready(bool $create): bool
     {
-        if ($this->ready !== null) {
-            return $this->ready;
+        if ($this->ready) {
+            return true;
         }
 
         if (!is_dir($this->dir)) {
+            if (!$create) {
+                return false;
+            }
+
             @mkdir($this->dir, 0700, true);
         }
 
         clearstatcache(true, $this->dir);
+        $owner = ($this->owner)();
+        $ours  = is_dir($this->dir) && !is_link($this->dir) && ($owner === null || @fileowner($this->dir) === $owner);
         $perms = @fileperms($this->dir);
-        if ($perms !== false && ($perms & 0077) !== 0) {
+        if ($ours && $perms !== false && ($perms & 0077) !== 0) {
             @chmod($this->dir, 0700);
             clearstatcache(true, $this->dir);
             $perms = @fileperms($this->dir);
         }
 
-        // @igor-ignore - Checked once per process: a server capability, no request data.
-        $this->ready = is_dir($this->dir) && $perms !== false && ($perms & 0077) === 0;
-        if (!$this->ready) {
-            $this->failed('the spool directory cannot be created with owner-only access');
+        if (!$ours || $perms === false || ($perms & 0077) !== 0 || !is_writable($this->dir)) {
+            $this->failed('the spool directory is not usable: spool_dir must belong to the PHP process user, be writable and closed to others');
+
+            return false;
         }
 
-        return $this->ready;
+        // @igor-ignore - Checked once per process: a server capability, no request data.
+        $this->ready = true;
+
+        return true;
+    }
+
+    /**
+     * Adds what did not fit to the `dropped` counter, under its own lock.
+     */
+    private function addDropped(int $requests, int $tokens): void
+    {
+        $this->withDropped(static fn (int $r, int $t): array => [$r + $requests, $t + $tokens]);
+    }
+
+    /**
+     * Under the flush lock: turns the `dropped` counter into a claim file (so a crash keeps it) and resets it.
+     */
+    private function claimDropped(): void
+    {
+        $dir = $this->dir;
+        $this->withDropped(static function (int $r, int $t) use ($dir): array {
+            if ($r + $t > 0) {
+                $claim = $dir . '/claim-' . bin2hex(random_bytes(8)) . '.log';
+                file_put_contents($claim, '');
+                @chmod($claim, 0600);
+                file_put_contents($claim, SpoolLines::dropped($r, $t));
+            }
+
+            return [0, 0];
+        });
+    }
+
+    /**
+     * Reads and rewrites the `dropped` counter under `flock`.
+     *
+     * @param Closure(int, int): array{0: int, 1: int} $change
+     */
+    private function withDropped(Closure $change): void
+    {
+        $path    = $this->dir . '/' . self::DROPPED;
+        $created = !is_file($path);
+        $handle  = @fopen($path, 'c+');
+        if ($handle === false) {
+            $this->failed('the spool file cannot be opened');
+
+            return;
+        }
+
+        if ($created) {
+            @chmod($path, 0600);
+        }
+
+        flock($handle, LOCK_EX);
+        $text                = (string) stream_get_contents($handle);
+        $values              = sscanf($text, '%d %d');
+        [$requests, $tokens] = $change(max(0, (int) ($values[0] ?? 0)), max(0, (int) ($values[1] ?? 0)));
+        ftruncate($handle, 0);
+        rewind($handle);
+        fwrite($handle, $requests . ' ' . $tokens);
+        fflush($handle);
+        flock($handle, LOCK_UN);
+        fclose($handle);
     }
 
     /**
@@ -414,9 +520,11 @@ final class FileUsageSpool implements UsageSpoolInterface
             }
         }
 
+        $owner = ($this->owner)();
         foreach (glob($this->baseDir . '/*', GLOB_ONLYDIR) ?: [] as $other) {
             $name = basename($other);
-            if ($name === $this->namespace || preg_match(self::NAMESPACE_PATTERN, $name) !== 1) {
+            // Never follows a link, never touches a directory of another user (audit ZOQ-I2).
+            if ($name === $this->namespace || preg_match(self::NAMESPACE_PATTERN, $name) !== 1 || is_link($other) || ($owner !== null && @fileowner($other) !== $owner)) {
                 continue;
             }
 
@@ -438,7 +546,7 @@ final class FileUsageSpool implements UsageSpoolInterface
         $files = [];
         foreach ([...(glob($dir . '/*') ?: []), ...(glob($dir . '/.tmp-*') ?: [])] as $path) {
             $name = basename($path);
-            if (preg_match(self::FILE_PATTERN, $name) === 1) {
+            if (preg_match(self::FILE_PATTERN, $name) === 1 && !is_link($path)) {
                 $files[$name] = $path;
             }
         }
@@ -446,8 +554,30 @@ final class FileUsageSpool implements UsageSpoolInterface
         return $files;
     }
 
+    /**
+     * Logs a spool problem once per process and, with a cache, once per {@see WARNING_SECONDS} across processes.
+     */
     private function failed(string $reason): void
     {
+        if (isset($this->warned[$reason])) {
+            return;
+        }
+
+        // @igor-ignore - Process-level log throttle of a server capability, no request data.
+        $this->warned[$reason] = true;
+        try {
+            if ($this->warnings instanceof CacheItemPoolInterface) {
+                $item = $this->warnings->getItem('nowo_beacon_usage_spool_' . substr(hash('sha256', $this->dir . '|' . $reason), 0, 16));
+                if ($item->isHit()) {
+                    return;
+                }
+
+                $this->warnings->save($item->set(true)->expiresAfter(self::WARNING_SECONDS));
+            }
+        } catch (Throwable) {
+            // The in-process throttle still applies.
+        }
+
         $this->logger?->warning('Beacon usage spool unavailable; these counts are lost.', ['reason' => $reason]);
     }
 }

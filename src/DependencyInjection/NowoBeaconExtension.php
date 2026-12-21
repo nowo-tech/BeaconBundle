@@ -720,6 +720,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
                 '$logger'    => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                 // APCu keys per application: one pool may serve several applications.
                 '$application' => '%kernel.project_dir%|%kernel.environment%',
+                // Throttles the spool warning across processes (a misowned or read-only spool_dir).
+                '$cache' => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             ]);
             $spool->setFactory([UsageSpoolFactory::class, 'create']);
             $spool->setPublic(false);

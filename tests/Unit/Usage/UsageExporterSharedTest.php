@@ -11,10 +11,12 @@ use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Tests\Fixtures\ArrayLogger;
 use Nowo\BeaconBundle\Tests\Fixtures\Usage\BeaconUsageRules;
 use Nowo\BeaconBundle\Usage\Spool\FileUsageSpool;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolFactory;
 use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
 use Nowo\BeaconBundle\Usage\UsageAggregator;
 use Nowo\BeaconBundle\Usage\UsageBatchEncoder;
 use Nowo\BeaconBundle\Usage\UsageExporter;
+use Nowo\BeaconBundle\Usage\UsageKey;
 use Nowo\BeaconBundle\Usage\UsageWindow;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -179,6 +181,26 @@ final class UsageExporterSharedTest extends TestCase
         self::assertSame($id, $this->payload(2)['batch_id']);
         self::assertNotSame($id, $this->payload(3)['batch_id']);
         self::assertSame('other', $this->payload(3)['hours'][0]['routes'][0]['route']);
+    }
+
+    public function testAMonthChangeKeepsUnsentCountsAndHeldBatches(): void
+    {
+        $this->time    = 1798761540.0; // 2026-12-31T23:59:00Z
+        $spool         = fn (): UsageSpoolInterface => UsageSpoolFactory::create('file', $this->base, new UsageKey('test-only-usage-key-0123456789-fake-ABCDEF', null, null, new MetricsDsnSource(new BeaconDsnParser(), self::DSN), UsageKey::PERIOD_MONTH, fn (): float => $this->time), 2000, 20000);
+        $this->answers = [503];
+        $this->request([['home', 200, 'alice']], $spool());
+        $this->time += 30;
+        $this->request([['other', 200]], $spool());
+        self::assertCount(1, $this->sent, 'held for a retry, other counts unsent');
+
+        $this->time += 90; // 2027-01-01T00:01:00Z
+        $this->request([], $spool());
+        $this->time += 60;
+        $this->request([], $spool());
+
+        self::assertCount(3, $this->sent);
+        self::assertSame($this->payload(0)['batch_id'], $this->payload(1)['batch_id'], 'the held batch is resent in January (ZOQ-L2)');
+        self::assertSame('other', $this->payload(2)['hours'][0]['routes'][0]['route'], 'December counts not yet sent are not lost');
     }
 
     public function testDuringAStopPauseNothingIsKept(): void

@@ -32,8 +32,9 @@ use function substr;
  *   applications or projects never links a person across them;
  * - with `token_period: month` (the default) also per UTC calendar month:
  *   `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")`, so a person's tokens change every
- *   month. Hour, day and month counts stay exact (Beacon merges the hourly sketches inside one month); a distinct count
- *   across months is no longer possible.
+ *   month. Hour counts and UTC day and month counts stay exact (Beacon merges the hourly sketches inside one UTC
+ *   month); local days or months across the UTC change of month count people twice; a distinct count across months is
+ *   no longer possible.
  *
  * The key is checked once per process: missing, shorter than {@see MIN_LENGTH} bytes, with fewer than
  * {@see MIN_DISTINCT_BYTES} distinct bytes, or equal to the framework secret (`kernel.secret`) means "count nobody",
@@ -108,15 +109,23 @@ final class UsageKey
     }
 
     /**
-     * Name of the shared store of the current token key (1.30, classic processes): a 16-hex-digit HMAC of a fixed
-     * text, so the key cannot be derived from it; `counts` without a usable key. A rotated key, another project or a
-     * new period gets a new store and the old one is emptied.
+     * Name of the shared store (1.30, classic processes): a 16-hex-digit HMAC of a fixed text under the per-project key,
+     * so the key cannot be derived from it; `counts` without a usable key. A rotated key or another project gets a new
+     * store and the old one is emptied; a new month keeps the store.
      */
     public function spoolNamespace(): string
     {
-        $key = $this->tokenKey();
+        $project = $this->problem() === null ? $this->project() : null;
+        if ($project === null) {
+            return 'counts';
+        }
 
-        return $key === null ? 'counts' : 'k' . substr(hash_hmac('sha256', 'nowo-beacon-usage-spool', $key), 0, 16);
+        /** @var string $key */
+        $key = $this->key->getValue();
+
+        // Per key and project only, never per period (audit ZOQ-L2): every entry carries its own month's tokens, so a
+        // change of month keeps the store and nothing pending is lost.
+        return 'k' . substr(hash_hmac('sha256', 'nowo-beacon-usage-spool', hash_hmac('sha256', 'beacon-usage/v1/' . $project, $key, true)), 0, 16);
     }
 
     /**
@@ -164,14 +173,9 @@ final class UsageKey
             return null;
         }
 
-        $project = '';
-        if ($this->dsnSource instanceof MetricsDsnSource) {
-            $dsn = $this->dsnSource->current();
-            if (!$dsn instanceof BeaconDsn) {
-                return null;
-            }
-
-            $project = $dsn->getProjectId();
+        $project = $this->project();
+        if ($project === null) {
+            return null;
         }
 
         $context = 'beacon-usage/v1/' . $project . ($this->period === self::PERIOD_MONTH ? '/' . gmdate('Y-m', (int) ($this->now)()) : '');
@@ -188,6 +192,20 @@ final class UsageKey
         $tokenKey = $this->tokenKey->getValue();
 
         return $tokenKey;
+    }
+
+    /**
+     * The Beacon project id (empty without a DSN source: tests only), or null without a usable DSN.
+     */
+    private function project(): ?string
+    {
+        if (!$this->dsnSource instanceof MetricsDsnSource) {
+            return '';
+        }
+
+        $dsn = $this->dsnSource->current();
+
+        return $dsn instanceof BeaconDsn ? $dsn->getProjectId() : null;
     }
 
     private function check(): ?string

@@ -13,6 +13,7 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 use function apcu_add;
+use function apcu_cas;
 use function apcu_dec;
 use function apcu_delete;
 use function apcu_enabled;
@@ -38,8 +39,12 @@ use const APC_ITER_VALUE;
  * Keys `nowo_beacon_usage:<application>:<namespace>:…` (the application hash keeps apps sharing a pool apart), every
  * one with a time to live of 48 hours:
  * - `seg:<n>`: the counts of one process ({@see SpoolLines}); `n` comes from `apcu_inc(seq)`, so writers never share a
- *   key, and `apcu_store` writes a segment whole. `bytes` counts their size: above `$maxBytes` a process stores only a
- *   `dropped` line, so the overflow is reported.
+ *   key, and `apcu_store` writes a segment whole. `bytes` counts their size: above `$maxBytes` the overflow goes to the
+ *   `dropped_requests` / `dropped_tokens` counters (`apcu_inc`), so all of it is reported; a claim moves them into a
+ *   segment with a compare-and-swap.
+ * - APCu is shared by every script of one PHP-FPM pool: the application prefix keeps applications from mixing by
+ *   mistake, not from reading each other. Give an application that does not trust the others its own pool (user), or
+ *   use `shared_store: file`.
  * - Claim (under the `lock` key, taken with `apcu_add` and expiring after {@see LOCK_TTL} seconds should the holder
  *   die): every segment is read, the batches are stored in `outbox` together with the segment keys, and only then are
  *   the segments deleted. After a crash, an outbox deletes the segments it names before it is sent again (same batch
@@ -89,12 +94,12 @@ final class ApcuUsageSpool implements UsageSpoolInterface
             $lines = SpoolLines::encode($window);
             $bytes = apcu_fetch($this->prefix . 'bytes');
             if (is_int($bytes) && $bytes + strlen($lines) > $this->maxBytes) {
-                if ($bytes > $this->maxBytes + FileUsageSpool::DROPPED_ROOM) {
-                    return;
-                }
-
+                // Full: one counter for every overflow, so all of it is reported (audit ZOQ-L3).
                 [$requests, $tokens] = SpoolLines::totals($window);
-                $lines               = SpoolLines::dropped($requests, $tokens);
+                apcu_inc($this->prefix . 'dropped_requests', $requests, $ok, self::TTL);
+                apcu_inc($this->prefix . 'dropped_tokens', $tokens, $ok, self::TTL);
+
+                return;
             }
 
             $seq = apcu_inc($this->prefix . 'seq', 1, $ok, self::TTL);
@@ -146,6 +151,7 @@ final class ApcuUsageSpool implements UsageSpoolInterface
             return $outbox['batches'];
         }
 
+        $this->claimDropped();
         $segments = [];
         foreach (new APCUIterator('/^' . preg_quote($this->prefix . 'seg:', '/') . '\d+$/', APC_ITER_KEY | APC_ITER_VALUE) as $key => $entry) {
             if (is_array($entry) && is_string($entry['value'] ?? null)) {
@@ -186,6 +192,37 @@ final class ApcuUsageSpool implements UsageSpoolInterface
     public function flushed(float $now): void
     {
         apcu_store($this->prefix . 'last', $now, self::TTL);
+    }
+
+    /**
+     * Turns the `dropped` counters into a segment (so the outbox and a crash treat them like counts) and resets them,
+     * each with a compare-and-swap so that a concurrent overflow is never lost.
+     */
+    private function claimDropped(): void
+    {
+        $taken = [];
+        foreach (['dropped_requests', 'dropped_tokens'] as $name) {
+            $taken[$name] = 0;
+            for ($try = 0; $try < 8; ++$try) {
+                $value = apcu_fetch($this->prefix . $name);
+                if (!is_int($value) || $value <= 0) {
+                    break;
+                }
+
+                if (apcu_cas($this->prefix . $name, $value, 0)) {
+                    $taken[$name] = $value;
+
+                    break;
+                }
+            }
+        }
+
+        if ($taken['dropped_requests'] + $taken['dropped_tokens'] === 0) {
+            return;
+        }
+
+        $seq = apcu_inc($this->prefix . 'seq', 1, $ok, self::TTL);
+        apcu_store($this->prefix . 'seg:' . (int) $seq, SpoolLines::dropped($taken['dropped_requests'], $taken['dropped_tokens']), self::TTL);
     }
 
     /**
