@@ -6,6 +6,7 @@ namespace Nowo\BeaconBundle\Usage;
 
 use Closure;
 use DateTimeImmutable;
+use DateTimeZone;
 use Nowo\BeaconBundle\Client\ClientUserAgent;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Envelope\ExplicitTlsHttpClient;
@@ -369,7 +370,7 @@ final class UsageExporter implements PeriodicExporterInterface
             return max(1, min(self::MAX_RETRY_AFTER, (int) $value));
         }
 
-        $date = $value === '' ? false : DateTimeImmutable::createFromFormat('D, d M Y H:i:s \G\M\T', $value);
+        $date = $value === '' ? false : DateTimeImmutable::createFromFormat('D, d M Y H:i:s \G\M\T', $value, new DateTimeZone('UTC'));
         if ($date === false) {
             return $this->flushInterval;
         }

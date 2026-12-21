@@ -22,6 +22,8 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function array_shift;
+use function date_default_timezone_get;
+use function date_default_timezone_set;
 use function gmdate;
 use function gzdecode;
 use function hash;
@@ -221,15 +223,24 @@ final class UsageExporterTest extends TestCase
 
     public function testRetryAfterAsADateOrUnreadable(): void
     {
-        $exporter = $this->exporter([[429, ['Retry-After' => gmdate('D, d M Y H:i:s \G\M\T', (int) $this->time + 60)]], 200]);
-        $this->hit();
-        $exporter->flush();
-        $this->time += 59;
-        $exporter->flush();
-        self::assertCount(1, $this->requests);
-        ++$this->time;
-        $exporter->flush();
-        self::assertCount(2, $this->requests);
+        $zone = date_default_timezone_get();
+        // @phpstan-ignore frankenphp.worker.noDateDefaultTimezoneSet (test only: an HTTP date is GMT whatever the PHP zone)
+        date_default_timezone_set('America/New_York');
+
+        try {
+            $exporter = $this->exporter([[429, ['Retry-After' => gmdate('D, d M Y H:i:s \G\M\T', (int) $this->time + 60)]], 200]);
+            $this->hit();
+            $exporter->flush();
+            $this->time += 59;
+            $exporter->flush();
+            self::assertCount(1, $this->requests);
+            ++$this->time;
+            $exporter->flush();
+            self::assertCount(2, $this->requests);
+        } finally {
+            // @phpstan-ignore frankenphp.worker.noDateDefaultTimezoneSet (test only: restores the zone)
+            date_default_timezone_set($zone);
+        }
 
         $other = $this->exporter([[429, ['Retry-After' => 'soon']], 200]);
         $this->hit();
