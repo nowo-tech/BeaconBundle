@@ -9,6 +9,8 @@ use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommand;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
 use Nowo\BeaconBundle\Support\SensitiveValueRedactor;
+use Nowo\BeaconBundle\Usage\UsageAggregator;
+use Nowo\BeaconBundle\Usage\UsageKey;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
@@ -45,6 +47,7 @@ final class Configuration implements ConfigurationInterface
         $this->addMonologHandlerToSelfTestSections($rootNode);
         $this->addSendSection($rootNode);
         $this->addMetricsSection($rootNode);
+        $this->addUsageSection($rootNode);
         $rootNode
             ->validate()
                 // 1.25: a credentials provider may supply the worker key at runtime.
@@ -663,6 +666,71 @@ final class Configuration implements ConfigurationInterface
                             ->defaultValue(500)
                             ->min(1)
                             ->max(10000)
+                        ->end()
+                    ->end()
+                ->end()
+            ->end();
+    }
+
+    /**
+     * Adds the `usage` section (1.30.0): requests per hour and route name, optionally the people as tokens, sent to
+     * Beacon's usage ingest (Beacon >= 1.219). Off by default.
+     */
+    private function addUsageSection(ArrayNodeDefinition $rootNode): void
+    {
+        $rootNode
+            ->children()
+                ->arrayNode('usage')
+                    ->info('1.30.0: usage counts per UTC hour and route name (ok / client_error / server_error) sent to Beacon\'s usage ingest (Beacon >= 1.219, the project\'s Usage feature on). Off by default. Aggregated in process, flushed like metrics. ignore_paths and ignore_routes apply.')
+                    ->addDefaultsIfNotSet()
+                    ->children()
+                        ->booleanNode('enabled')
+                            ->info('Count requests and send the counts. Needs a working DSN; otherwise nothing is sent.')
+                            ->defaultFalse()
+                        ->end()
+                        ->booleanNode('people')
+                            ->info('Also send the distinct people of each route and hour, as tokens: HMAC-SHA-256 of the user identifier with nowo_beacon.usage.key (pseudonymous personal data, see docs/USAGE-COUNTS.md). Only signed-in users with a 1xx-3xx answer; never anonymous, impersonated, second-factor-pending sessions or users the person_filter refuses. Needs symfony/security-core.')
+                            ->defaultFalse()
+                        ->end()
+                        ->scalarNode('key')
+                            ->info('Usage key for the people tokens: at least ' . UsageKey::MIN_LENGTH . ' bytes, from an environment variable or Symfony secrets (%env(BEACON_USAGE_KEY)%); a literal value, APP_SECRET or kernel.secret is refused. Without a valid key nobody is counted (one warning per process says why). Rotating it splits the people counts at the change.')
+                            ->defaultNull()
+                        ->end()
+                        ->scalarNode('person_filter')
+                            ->info('Service id of a Nowo\\BeaconBundle\\Usage\\UsagePersonFilterInterface: answer false for service accounts and other users that are not people. null = every signed-in user is a person.')
+                            ->defaultNull()
+                            ->validate()
+                                ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_string($v) || trim($v) === '' || str_starts_with(trim($v), '@')))
+                                ->thenInvalid('nowo_beacon.usage.person_filter must be a service id (without "@") or null.')
+                            ->end()
+                        ->end()
+                        ->integerNode('flush_interval')
+                            ->info('Seconds between exports in a persistent process (FrankenPHP worker, Messenger worker); at most one hour, as Beacon expects. A classic process exports at every terminate.')
+                            ->defaultValue(300)
+                            ->min(1)
+                            ->max(3600)
+                        ->end()
+                        ->enumNode('process')
+                            ->info('auto = detect a FrankenPHP worker (flush by interval) or a classic process (flush on every terminate); persistent / classic force one of them.')
+                            ->values(['auto', 'persistent', 'classic'])
+                            ->defaultValue('auto')
+                        ->end()
+                        ->floatNode('timeout')
+                            ->info('Seconds an export may take (connect + transfer).')
+                            ->defaultValue(2.0)
+                            ->min(0.1)
+                        ->end()
+                        ->integerNode('max_routes')
+                            ->info('Upper bound of (route, hour) entries kept between two exports (Beacon accepts ' . UsageAggregator::MAX_ROUTES . ' per batch and ' . UsageAggregator::MAX_ROUTES_PER_HOUR . ' per hour); the requests of the routes left out are sent as dropped.requests.')
+                            ->defaultValue(UsageAggregator::MAX_ROUTES)
+                            ->min(1)
+                            ->max(UsageAggregator::MAX_ROUTES)
+                        ->end()
+                        ->integerNode('max_people')
+                            ->info('Upper bound of people tokens kept between two exports (Beacon accepts ' . UsageAggregator::MAX_TOKENS . ' per batch); the excess is sent as dropped.tokens, so Beacon shows the count as incomplete.')
+                            ->defaultValue(UsageAggregator::MAX_TOKENS)
+                            ->min(0)
+                            ->max(UsageAggregator::MAX_TOKENS)
                         ->end()
                     ->end()
                 ->end()

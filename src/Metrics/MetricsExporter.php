@@ -36,7 +36,7 @@ use function substr;
  * - Never throws and never breaks the host: a failure is logged once per `$logInterval` seconds, with the HTTP status
  *   or the exception class only (no URL, no credentials), and the window is lost (no unbounded buffering).
  */
-final class MetricsExporter
+final class MetricsExporter implements PeriodicExporterInterface
 {
     public const MAX_POINTS_PER_REQUEST = 512;
 
