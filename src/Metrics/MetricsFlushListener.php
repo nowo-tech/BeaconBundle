@@ -15,7 +15,8 @@ use function register_shutdown_function;
 use function str_starts_with;
 
 /**
- * Decides when the {@see MetricsExporter} runs.
+ * Decides when a {@see PeriodicExporterInterface} runs: the {@see MetricsExporter} (1.29) and the usage exporter
+ * (1.30, a second instance of this listener).
  *
  * - Classic process (one request or command per process): at every terminate, after the response is sent.
  * - Persistent process (FrankenPHP worker, `messenger:consume`): when `flush_interval` has passed, checked after each
@@ -34,7 +35,7 @@ final class MetricsFlushListener implements EventSubscriberInterface
      * @param (Closure(callable): void)|null $registerShutdown injectable for tests
      */
     public function __construct(
-        private readonly MetricsExporter $exporter,
+        private readonly PeriodicExporterInterface $exporter,
         string $process = 'auto',
         ?Closure $persistent = null,
         private readonly ?Closure $registerShutdown = null,

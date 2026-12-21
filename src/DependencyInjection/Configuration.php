@@ -9,10 +9,14 @@ use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteCommand;
 use Nowo\BeaconBundle\Scheduler\CheckInPolicy;
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
 use Nowo\BeaconBundle\Support\SensitiveValueRedactor;
+use Nowo\BeaconBundle\Usage\UsageAggregator;
+use Nowo\BeaconBundle\Usage\UsageKey;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 
+use function interface_exists;
 use function is_string;
 use function parse_url;
 use function preg_match;
@@ -45,6 +49,7 @@ final class Configuration implements ConfigurationInterface
         $this->addMonologHandlerToSelfTestSections($rootNode);
         $this->addSendSection($rootNode);
         $this->addMetricsSection($rootNode);
+        $this->addUsageSection($rootNode);
         $rootNode
             ->validate()
                 // 1.25: a credentials provider may supply the worker key at runtime.
@@ -664,6 +669,97 @@ final class Configuration implements ConfigurationInterface
                             ->min(1)
                             ->max(10000)
                         ->end()
+                    ->end()
+                ->end()
+            ->end();
+    }
+
+    /**
+     * Adds the `usage` section (1.30.0): requests per hour and route name, optionally the people as tokens, sent to
+     * Beacon's usage ingest (Beacon >= 1.219). Off by default.
+     */
+    private function addUsageSection(ArrayNodeDefinition $rootNode): void
+    {
+        $rootNode
+            ->children()
+                ->arrayNode('usage')
+                    ->info('1.30.0: usage counts per UTC hour and route name (ok / client_error / server_error) sent to Beacon\'s usage ingest (Beacon >= 1.219, the project\'s Usage feature on). Off by default. A persistent process (FrankenPHP worker, recommended) keeps them in memory; classic processes (PHP-FPM) share them through APCu or a file spool and one of them sends them once per min_interval. ignore_paths and ignore_routes apply.')
+                    ->addDefaultsIfNotSet()
+                    ->children()
+                        ->booleanNode('enabled')
+                            ->info('Count requests and send the counts. Needs a working DSN; otherwise nothing is sent.')
+                            ->defaultFalse()
+                        ->end()
+                        ->booleanNode('people')
+                            ->info('Also send the distinct people of each route and hour, as tokens: HMAC-SHA-256 of the user identifier with nowo_beacon.usage.key (pseudonymous personal data, see docs/USAGE-COUNTS.md). Only signed-in users with a 1xx-3xx answer; never anonymous, impersonated, second-factor-pending sessions or users the person_filter refuses. Needs symfony/security-core.')
+                            ->defaultFalse()
+                        ->end()
+                        ->scalarNode('key')
+                            ->info('Usage key for the people tokens: at least ' . UsageKey::MIN_LENGTH . ' bytes, from an environment variable or Symfony secrets (%env(BEACON_USAGE_KEY)%); a literal value, APP_SECRET or kernel.secret is refused. Without a valid key nobody is counted (one warning per process says why). Rotating it splits the people counts at the change.')
+                            ->defaultNull()
+                        ->end()
+                        ->enumNode('token_period')
+                            ->info('month (default) = the token key is derived per Beacon project and UTC calendar month: a person\'s tokens change every month; hour counts and UTC day and month counts stay exact (local days or months across the UTC change of month count people twice), a distinct count across months is impossible. none = per Beacon project only (stable tokens: cross-month counts, but one person stays linkable across months). The owner confirms the default with the release.')
+                            ->values([UsageKey::PERIOD_MONTH, UsageKey::PERIOD_NONE])
+                            ->defaultValue(UsageKey::PERIOD_MONTH)
+                        ->end()
+                        ->scalarNode('person_filter')
+                            ->info('Service id of a Nowo\\BeaconBundle\\Usage\\UsagePersonFilterInterface: answer false for service accounts, API clients and other users that are not people. null = every signed-in user is a person, machine users of a stateless or token firewall included: set a filter whenever such a firewall exists.')
+                            ->defaultNull()
+                            ->validate()
+                                ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_string($v) || trim($v) === '' || str_starts_with(trim($v), '@')))
+                                ->thenInvalid('nowo_beacon.usage.person_filter must be a service id (without "@") or null.')
+                            ->end()
+                        ->end()
+                        ->integerNode('flush_interval')
+                            ->info('Seconds between exports in a persistent process (FrankenPHP worker, Messenger worker); at most one hour, as Beacon expects.')
+                            ->defaultValue(300)
+                            ->min(1)
+                            ->max(3600)
+                        ->end()
+                        ->integerNode('min_interval')
+                            ->info('Classic processes (PHP-FPM, CGI, one-shot commands): seconds between two exports of the whole host. Each request adds its counts to the shared store and the first process after the interval sends them all; at most one hour.')
+                            ->defaultValue(60)
+                            ->min(1)
+                            ->max(3600)
+                        ->end()
+                        ->enumNode('shared_store')
+                            ->info('Shared store of the classic processes: auto = APCu when it is enabled in the process (no isolation between applications of one PHP-FPM pool: give each untrusting application its own pool, or use file), otherwise a file spool in spool_dir; file = always the file spool. It holds route names, counts and people tokens (never an identifier) until the next export, owner-only and bounded.')
+                            ->values(['auto', 'file'])
+                            ->defaultValue('auto')
+                        ->end()
+                        ->scalarNode('spool_dir')
+                            ->info('Directory of the file spool (created with mode 0700 by a request with counts; files 0600). It must belong to the PHP-FPM user, one per application; a directory of another user or a read-only one is not used (one warning per hour). Under the cache directory by default: a cache:clear loses the counts of at most one min_interval.')
+                            ->defaultValue('%kernel.cache_dir%/nowo_beacon_usage')
+                            ->cannotBeEmpty()
+                        ->end()
+                        ->enumNode('process')
+                            ->info('auto = detect a FrankenPHP worker (in-memory, flush by flush_interval) or a classic process (shared store, flush by min_interval); persistent / classic force one of them.')
+                            ->values(['auto', 'persistent', 'classic'])
+                            ->defaultValue('auto')
+                        ->end()
+                        ->floatNode('timeout')
+                            ->info('Seconds an export may take (connect + transfer), at most 5: a slow Beacon never holds a PHP process for long.')
+                            ->defaultValue(1.0)
+                            ->min(0.1)
+                            ->max(5.0)
+                        ->end()
+                        ->integerNode('max_routes')
+                            ->info('Upper bound of (route, hour) entries kept between two exports (Beacon accepts ' . UsageAggregator::MAX_ROUTES . ' per batch and ' . UsageAggregator::MAX_ROUTES_PER_HOUR . ' per hour); the requests of the routes left out are sent as dropped.requests.')
+                            ->defaultValue(UsageAggregator::MAX_ROUTES)
+                            ->min(1)
+                            ->max(UsageAggregator::MAX_ROUTES)
+                        ->end()
+                        ->integerNode('max_people')
+                            ->info('Upper bound of people tokens kept between two exports (Beacon accepts ' . UsageAggregator::MAX_TOKENS . ' per batch); the excess is sent as dropped.tokens, so Beacon shows the count as incomplete.')
+                            ->defaultValue(UsageAggregator::MAX_TOKENS)
+                            ->min(0)
+                            ->max(UsageAggregator::MAX_TOKENS)
+                        ->end()
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static fn (array $v): bool => (bool) $v['enabled'] && (bool) $v['people'] && !interface_exists(TokenStorageInterface::class))
+                        ->thenInvalid('nowo_beacon.usage.people needs symfony/security-core (composer require symfony/security-bundle).')
                     ->end()
                 ->end()
             ->end();

@@ -81,11 +81,18 @@ use Nowo\BeaconBundle\Scheduler\TaskDescriptionResolver;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTest;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailHandler;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailMessage;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolFactory;
+use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
+use Nowo\BeaconBundle\Usage\UsageAggregator;
+use Nowo\BeaconBundle\Usage\UsageExporter;
+use Nowo\BeaconBundle\Usage\UsageKey;
+use Nowo\BeaconBundle\Usage\UsageListener;
 use Nowo\HealthKitBundle\Probe\HealthProbeInterface;
 use Nowo\InstanceSettingsBundle\Event\SettingsChangedEvent;
 use Nowo\InstanceSettingsBundle\Settings\InstanceSettingsInterface;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\Argument\ServiceClosureArgument;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -100,6 +107,7 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+use function array_keys;
 use function array_map;
 use function array_unique;
 use function array_values;
@@ -108,7 +116,9 @@ use function interface_exists;
 use function is_array;
 use function is_string;
 use function rtrim;
+use function str_contains;
 use function strtolower;
+use function trim;
 
 /**
  * Loads `nowo_beacon` configuration and wires the HTTP Envelope client.
@@ -294,6 +304,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $container->setDefinition('nowo.beacon.ingest_http_client.sync', $syncIngestClient);
 
         $this->registerMetrics($container, $config, true, $hasProvider, $serverName, $transportMode);
+        $this->registerUsage($container, $config, $hasProvider);
 
         $factory = new Definition(BeaconClientFactory::class, [
             '$parser'              => new Reference(BeaconDsnParser::class),
@@ -618,6 +629,144 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $messenger->addTag('kernel.reset', ['method' => 'reset']);
             $messenger->setPublic(false);
             $container->setDefinition(MessengerMetricsListener::class, $messenger);
+        }
+    }
+
+    /**
+     * Registers the usage counts (1.30.0) when `nowo_beacon.usage.enabled` and Beacon is configured. Nothing at all is
+     * registered otherwise: no listener runs, no query, no request.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function registerUsage(ContainerBuilder $container, array $config, bool $hasProvider): void
+    {
+        $usage  = $config['usage'];
+        $people = (bool) $usage['enabled'] && (bool) $usage['people'];
+        if (!$people && is_string($usage['key'] ?? null) && $usage['key'] !== '') {
+            // Turned off with the key left in place (as the docs say): keep its env placeholder referenced so the
+            // container still builds (audit ZOP-L1). Only the placeholder is kept; the value is never read.
+            $container->setParameter('nowo_beacon.usage.unused_key', $usage['key']);
+        }
+
+        if (!(bool) $usage['enabled']) {
+            return;
+        }
+
+        if ($people) {
+            $this->assertUsageKeySource($container, $usage['key']);
+        }
+
+        $aggregator = new Definition(UsageAggregator::class, [
+            '$maxRoutes' => (int) $usage['max_routes'],
+            '$maxTokens' => $people ? (int) $usage['max_people'] : 0,
+        ]);
+        $aggregator->setPublic(false);
+        $container->setDefinition(UsageAggregator::class, $aggregator);
+
+        $source = new Definition(MetricsDsnSource::class, [
+            '$parser'   => new Reference(BeaconDsnParser::class),
+            '$dsn'      => $config['dsn'] ?? '',
+            '$resolver' => $hasProvider ? new Reference(BeaconCredentialsResolver::class) : null,
+        ]);
+        $source->setPublic(false);
+        $container->setDefinition('nowo.beacon.usage.dsn_source', $source);
+
+        $exporter = new Definition(UsageExporter::class, [
+            '$aggregator' => new Reference(UsageAggregator::class),
+            '$dsnSource'  => new Reference('nowo.beacon.usage.dsn_source'),
+            // No retries (a retrying client would hold the worker for seconds against an overloaded Beacon).
+            '$httpClient'    => new Reference('http_client'),
+            '$flushInterval' => (int) $usage['flush_interval'],
+            '$timeout'       => (float) $usage['timeout'],
+            '$verifyPeer'    => (bool) $config['verify_peer'],
+            '$logger'        => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            '$backoffCache'  => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            '$deployMarker'  => '%kernel.project_dir%|' . (is_string($config['release'] ?? null) ? $config['release'] : ''),
+            '$spool'         => (string) $usage['process'] === 'persistent' ? null : new Reference(UsageSpoolInterface::class),
+            '$minInterval'   => (int) $usage['min_interval'],
+        ]);
+        $exporter->setPublic(false);
+        $container->setDefinition(UsageExporter::class, $exporter);
+
+        $flush = new Definition(MetricsFlushListener::class, [
+            '$exporter' => new Reference(UsageExporter::class),
+            '$process'  => (string) $usage['process'],
+        ]);
+        $flush->addTag('kernel.event_subscriber');
+        $flush->setPublic(false);
+        $container->setDefinition('nowo.beacon.usage.flush_listener', $flush);
+
+        $key = null;
+        if ($people) {
+            $key = new Definition(UsageKey::class, [
+                '$key'        => $usage['key'],
+                '$parameters' => new Reference('parameter_bag', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                '$logger'     => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                '$dsnSource'  => new Reference('nowo.beacon.usage.dsn_source'),
+                '$period'     => (string) $usage['token_period'],
+            ]);
+            $key->setPublic(false);
+            $container->setDefinition(UsageKey::class, $key);
+        }
+
+        if ((string) $usage['process'] !== 'persistent') {
+            // Its constructor does no I/O: a worker never touches it (the exporter only uses it in a classic process).
+            $spool = new Definition(UsageSpoolInterface::class, [
+                '$store'     => (string) $usage['shared_store'],
+                '$dir'       => (string) $usage['spool_dir'],
+                '$key'       => $key instanceof Definition ? new Reference(UsageKey::class) : null,
+                '$maxRoutes' => (int) $usage['max_routes'],
+                '$maxTokens' => $people ? (int) $usage['max_people'] : 0,
+                '$logger'    => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                // APCu keys per application: one pool may serve several applications.
+                '$application' => '%kernel.project_dir%|%kernel.environment%',
+                // Throttles the spool warning across processes (a misowned or read-only spool_dir).
+                '$cache' => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            ]);
+            $spool->setFactory([UsageSpoolFactory::class, 'create']);
+            $spool->setPublic(false);
+            $container->setDefinition(UsageSpoolInterface::class, $spool);
+        }
+
+        $filter   = is_string($usage['person_filter'] ?? null) ? trim($usage['person_filter']) : null;
+        $listener = new Definition(UsageListener::class, [
+            '$aggregator'   => new Reference(UsageAggregator::class),
+            '$key'          => $key instanceof Definition ? new Reference(UsageKey::class) : null,
+            '$tokenStorage' => $people ? new Reference('security.token_storage', ContainerBuilder::NULL_ON_INVALID_REFERENCE) : null,
+            '$personFilter' => $people && $filter !== null ? new Reference($filter) : null,
+            '$ignorePaths'  => $config['ignore_paths'],
+            '$ignoreRoutes' => array_values(array_map('strval', $config['ignore_routes'])),
+        ]);
+        $listener->addTag('kernel.event_subscriber');
+        $listener->setPublic(false);
+        $container->setDefinition(UsageListener::class, $listener);
+    }
+
+    /**
+     * The usage key must come from an environment variable (or Symfony secrets, also `%env()%`), never be written in a
+     * configuration file and never be the framework secret.
+     */
+    private function assertUsageKeySource(ContainerBuilder $container, mixed $key): void
+    {
+        if ($key === null || $key === '') {
+            // Allowed: nobody is counted and one warning per process says why.
+            return;
+        }
+
+        $envs = [];
+        if (!is_string($key)) {
+            throw new InvalidConfigurationException('nowo_beacon.usage.key must be a string from an environment variable, e.g. %env(BEACON_USAGE_KEY)%.');
+        }
+
+        $container->resolveEnvPlaceholders($key, null, $envs);
+        if ($envs === []) {
+            throw new InvalidConfigurationException('nowo_beacon.usage.key must come from an environment variable or Symfony secrets (%env(BEACON_USAGE_KEY)%), never a literal value in configuration.');
+        }
+
+        foreach (array_keys($envs ?? []) as $env) {
+            if (str_contains((string) $env, 'APP_SECRET')) {
+                throw new InvalidConfigurationException('nowo_beacon.usage.key must not be the framework secret (APP_SECRET / kernel.secret); use a dedicated key such as %env(BEACON_USAGE_KEY)%.');
+            }
         }
     }
 

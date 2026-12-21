@@ -7,6 +7,7 @@
 - [Bundle security measures](#bundle-security-measures)
 - [Remote Messenger commands (1.16+)](#remote-messenger-commands-116)
 - [Stored credentials and rotation (1.25+)](#stored-credentials-and-rotation-125)
+- [Usage counts and people tokens (1.30+)](#usage-counts-and-people-tokens-130)
 - [Supported Versions](#supported-versions)
 - [Reporting a Vulnerability](#reporting-a-vulnerability)
 - [Release security checklist (12.4.1)](#release-security-checklist-1241)
@@ -101,6 +102,25 @@ Opt-in (`credentials_provider`, `instance_settings_bridge`). Client-side control
 | Provider outage / slow database | Read only after the kernel booted; failures fall back to `BEACON_DSN` (then disabled) and never throw into the request; TTL cache (default 60 s) bounds the reads; a forced re-read after a 401 happens at most every 5 s. |
 | Recursion (provider logs → Monolog → Beacon → provider) | Re-entrancy guard: a nested call gets the last snapshot or the configuration. |
 | Worker-mode leaks | The cache holds configuration / provider values only (no request or user data) and expires by time. |
+
+## Usage counts and people tokens (1.30+)
+
+Opt-in (`usage.enabled`, `usage.people`). People tokens are pseudonymous personal data; see
+[USAGE-COUNTS.md](USAGE-COUNTS.md#personal-data-gdpr). Client-side controls:
+
+| Threat | Controls |
+|---|---|
+| An identifier (e-mail, user id) reaching Beacon, a log, a dump or an exception | The identifier is passed straight from `UserInterface::getUserIdentifier()` to `hash_hmac()` (`#[SensitiveParameter]`) and never assigned or kept; the aggregate, the outbox and the batches hold 32-byte HMACs / their base64url form only; `__debugInfo()` of the aggregate and batches shows counts; the person filter's exceptions are swallowed unlogged; no Messenger message is involved. Tested on a booted kernel: no identifier in any request body, log record or `var_export()` of the aggregate. |
+| A weak or shared key (dictionary attack on tokens) | `usage.key` only from `%env()%` / Symfony secrets (a literal value fails the build), at least 32 bytes with 16 distinct bytes (`openssl rand -base64 32`), never `APP_SECRET` / `kernel.secret` (refused at build, and compared with `kernel.secret` at runtime); no fallback to any other secret. The key and the derived token key are held in `SensitiveParameterValue`s, masked in dumps, not serializable, never logged. `debug:container --env-vars` (dev) shows the value like every env var. A key left in place with usage or people off keeps only its placeholder in the container. |
+| Linking one person across projects or time | The token key is derived per Beacon project (`HMAC(key, "beacon-usage/v1/" . projectId)`) and, by default, per UTC month (`token_period: month`): a reused key never links projects, and tokens change every month. |
+| Counting the wrong people | Anonymous / `NullToken`, `SwitchUserToken` (`IS_IMPERSONATOR`), tokens pending a second factor (`nowo.authentication_pending`, scheb/2fa, UserKit's `PendingAuthenticationTokenInterface`) and users the host port refuses are never people; 4xx / 5xx never carry a token. Without a `person_filter` every signed-in principal counts, machine users of stateless or token firewalls included: set one when such a firewall exists. |
+| Re-opening the session after the response (audit ZOP-M1) | The listener never starts a lazy firewall: with a session and no firewall run during the request, nobody is counted on it. No session is reopened, locked, refreshed or written late (a concurrent sign-out stays); tested with the real SecurityBundle and native sessions. |
+| Personal data in route names or counts | Route names are sent as they are: dynamic routers can put a person or tenant in `_route`, and a route only one known person can use turns hourly counts into that person's timeline. Add such routes to `ignore_routes`. |
+| Tokens at rest (classic processes) | The shared store (APCu, or a file spool with mode `0700` / `0600`) holds tokens, never identifiers, until the next export (normally ≤ `min_interval`, never more than 48 h); bounded to 8 MiB with the overflow in `dropped`; emptied on a key or project change (a new month keeps it); under `var/cache/`, excluded from SiteBackup archives by default (add it to `backup.forbidden_paths` when the exclude patterns change). APCu keys are per application, but APCu gives **no isolation inside one PHP-FPM pool**: run an application that does not trust the others in its own pool (user), or use `shared_store: file`. `spool_dir` must belong to the PHP-FPM user, one per application; a directory of another user or a read-only one is not used, and the purge never follows links. |
+| Double counting or lost counts across processes | A non-blocking lock gives one flusher per host; claims are atomic; batches wait in an outbox until Beacon answered, so a crash or a retry by another process resends the same batch ids (Beacon counts a batch once). |
+| Unbounded memory or payload (DoS) | At most 2 000 entries (500 an hour) and 20 000 tokens in memory (about 4 MiB), the excess counted in `dropped`; bodies under 400 KiB; one window of batches kept for a retry. |
+| Retry storms against Beacon, slow Beacon | One attempt per batch and flush; 401 / 403 pause one hour, 404 / 405 24 h, 413 / 422 dropped (never retried or split), 429 `Retry-After` or 5 min, 5xx one then two intervals and 3 attempts; pauses shared through `cache.app`; no redirects; a client without retries; `timeout` 1 s (at most 5); classic hosts send at most once per `min_interval`. |
+| Credential disclosure | The DSN pair travels in `X-Beacon-Auth` only (never the URL); logs carry a status or a class name, never a URL, body, Beacon's text, token or key. The export runs after the profiler saved the profile. |
 
 ## Supported Versions
 

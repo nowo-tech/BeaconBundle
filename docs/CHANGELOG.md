@@ -89,6 +89,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_beacon.usage` (off by default): requests per UTC hour, route name and outcome (`ok` / `client_error` /
+  `server_error`) sent to Beacon's usage ingest (`POST /api/ingest/v1/{projectId}/usage`, payload version 1, **Beacon
+  1.219** or later with the project's Usage feature on). FrankenPHP / Messenger workers keep the counts in memory and
+  send them every `usage.flush_interval` (recommended); classic processes (PHP-FPM) share them through APCu or a file
+  spool and send at most once per host and `usage.min_interval` (60 s). See [USAGE-COUNTS.md](USAGE-COUNTS.md) and spec
+  `specs/010-usage-counts`.
+  - `usage.people` (off by default): the distinct people of each route and hour as tokens,
+    `base64url(HMAC-SHA-256(token key, user identifier))`, the token key derived per Beacon project and, with
+    `usage.token_period: month` (default), per UTC month. Only signed-in users with a 1xx–3xx answer; never anonymous
+    requests, impersonation, sign-ins waiting for a second factor (AuthKit / UserKit / scheb), requests whose session
+    firewall did not run (a lazy firewall is never started after the response), or users a new host port
+    `Nowo\BeaconBundle\Usage\UsagePersonFilterInterface` (`usage.person_filter`) refuses.
+  - `usage.key` from an environment variable only (≥ 32 bytes, ≥ 16 distinct bytes); a literal value, `APP_SECRET` or
+    `kernel.secret` is refused; without a valid key nobody is counted and one warning per process says why. The key may
+    stay in place with usage or people off. The identifier never leaves the HMAC call.
+  - Shared store for classic processes (`usage.shared_store`, `usage.spool_dir`): tokens only, owner-only, bounded
+    (overflow in `dropped`), one flusher per host, atomic claim, batch ids kept across processes and crashes, 48 h
+    expiry, emptied on a key or project change (a month change keeps pending counts and held batches); APCu keys per
+    application (no isolation inside one PHP-FPM pool: one pool per untrusting application, or `shared_store: file`).
+    The file spool is created only by a request with counts and used only when it belongs to the PHP user and is
+    writable (one warning per hour across processes otherwise); every overflow is reported through one `dropped`
+    counter; the `lock` file is `0600`; the purge never follows links.
+  - Bounds of the contract (2 000 routes, 500 an hour, 20 000 tokens, 48 hours, bodies under 400 KiB) with the excess
+    reported in `dropped`; hours are sent once they started. Beacon's answers: 401 / 403 drop and pause 1 h, 404 / 405
+    24 h, 413 / 422 drop (never retried or split, logged once an hour), 429 `Retry-After` or 5 min, 408 / 5xx /
+    network the same batch id for at most 3 attempts with back-off; never in a loop; `usage.timeout` 1 s (≤ 5).
+- `Nowo\BeaconBundle\Metrics\PeriodicExporterInterface` (internal): `MetricsFlushListener` drives both exporters.
+
 ## [1.29.0] - 2026-12-15
 
 ### Added

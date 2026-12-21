@@ -24,6 +24,7 @@
   - [W-07 — Async flush ran at the same terminate priority as auto HTTP transactions (Medium)](#w-07--async-flush-ran-at-the-same-terminate-priority-as-auto-http-transactions-medium)
   - [W-08 — Scope carried over between Messenger messages and console commands without the resetter (Medium)](#w-08--scope-carried-over-between-messenger-messages-and-console-commands-without-the-resetter-medium)
   - [W-09 — Credentials provider cache in a kept-alive kernel (Info, 1.25.0)](#w-09--credentials-provider-cache-in-a-kept-alive-kernel-info-1250)
+  - [W-10 — Usage aggregate and outbox in a kept-alive kernel (Info, 1.30.0)](#w-10--usage-aggregate-and-outbox-in-a-kept-alive-kernel-info-1300)
 - [Usage recommendations in worker mode](#usage-recommendations-in-worker-mode)
 - [Re-audit triggers](#re-audit-triggers)
 
@@ -87,6 +88,10 @@ A bundle that is safe under **B** is safe under **A** and under classic mode / P
 | `Messenger\BeaconTraceMiddleware` | yes | none; writes into `TraceIdProvider` | ✅ | ✅ |
 | `Monolog\BeaconMonologHandler` (opt-in) | yes | Monolog processor stack only | ✅ | ✅ |
 | `Context\SecurityUserContextProvider` | yes | none; reads the token per call | ✅ | ✅ |
+| `Usage\UsageAggregator` (1.30, opt-in `usage`) | yes | counts per (UTC hour, route) and raw 32-byte people tokens — the intentional cross-request aggregate, bounded (2 000 entries, 500 an hour, 20 000 tokens), emptied at every export; deliberately **not** `kernel.reset`; never an identifier | ✅ | ✅ |
+| `Usage\UsageExporter` (1.30, opt-in) | yes | outbox (batches of one window waiting for an answer), pause deadline, flush timer, log throttle (≤ 32 reasons) — process-level by design, no request or user data | ✅ | ✅ |
+| `Usage\UsageListener`, `Usage\UsageKey` (1.30, opt-in) | yes | listener: none (readonly); key: the once-per-process key check result and the derived token key of the current Beacon project and month (configuration, no request data) | ✅ | ✅ |
+| `Usage\Spool\*` (1.30, opt-in, classic processes only) | yes | the lock handle / flag of the current flush, released in the same terminate; the directory check (once per process). A persistent process never calls the store | ✅ | ✅ |
 | `Dsn\BeaconDsnParser`, `Connection\BeaconConnectionTester`, `Command\TestConnectionCommand` | yes | none (`readonly`); tester / command are CLI oriented | ✅ | ✅ |
 
 Value objects (`BeaconDsn`, `SendOptions`, `TransportResult`, `ConnectionTestResult`, `SendBeaconEnvelopeMessage`, `BeaconTraceStamp`) are immutable and created per call or at build time.
@@ -168,6 +173,20 @@ Value objects (`BeaconDsn`, `SendOptions`, `TransportResult`, `ConnectionTestRes
   re-entrancy). `igor-php`: no new finding.
 
 Good patterns observed: every request-scoped service implements `ResetInterface` and is tagged `kernel.reset`, and the buffers have hard size caps. Scenario B is covered by bundle-owned request/terminate listeners without depending on `services_resetter`. The user context is read from the token at send time and is off by default (`send.user: false`).
+
+### W-10 — Usage aggregate and outbox in a kept-alive kernel (Info, 1.30.0)
+
+- **Where:** `UsageAggregator`, `UsageExporter` (`nowo_beacon.usage`, off by default).
+- **Analysis:** the aggregate is meant to live across requests (like the metrics aggregate); it holds route names,
+  counts and HMAC tokens, never a user identifier, and is bounded. The listener keeps nothing between `kernel.response`
+  and the next request (all readonly). The export runs in `kernel.terminate` after the response, once per
+  `flush_interval`, and at worker shutdown. The security token storage is reset by Symfony as usual; the bundle keeps
+  no reference to a user. Once the listener has seen `armShutdown()` / `flushIfDue()` (a persistent process), the
+  exporter never uses the classic shared store.
+- **Status:** Compatible with scenario B. Tests: `UsageIntegrationTest::testWorkerKeepsOnlyTheAggregateBetweenRequestsAndFlushesAtShutdown`
+  (persistent process, `kernel.reset` between requests keeps only the aggregate, one batch at shutdown),
+  `UsageAggregatorTest::testMemoryStaysBoundedUnderAnyTraffic` (100 000 observations on a full aggregate grow memory by
+  < 64 KiB). `igor-php`: no new finding.
 
 ## Usage recommendations in worker mode
 

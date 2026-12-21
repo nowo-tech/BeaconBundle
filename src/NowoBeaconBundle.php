@@ -9,6 +9,7 @@ use Nowo\BeaconBundle\DependencyInjection\Compiler\MetricsHttpClientPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\RecordingFailureSenderPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\ScheduleProviderLocatorPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\TaskDescriptionCommandLoaderPass;
+use Nowo\BeaconBundle\DependencyInjection\Compiler\UsageTokenStoragePass;
 use Nowo\BeaconBundle\EventListener\BeaconFatalErrorHandler;
 use Nowo\BeaconBundle\EventListener\BeaconPhpWarningHandler;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
@@ -24,7 +25,7 @@ final class NowoBeaconBundle extends Bundle
     /**
      * Registers the Scheduler check-in provider locator pass (after Symfony's scheduler pass) and the
      * failure-sender recording pass (failure-transport ids in `extra.messenger`), the credentials provider check and the
-     * command loader pass of the Scheduler task descriptions.
+     * command loader pass of the Scheduler task descriptions, and the usage token-storage pass (1.30).
      */
     public function build(ContainerBuilder $container): void
     {
@@ -34,6 +35,7 @@ final class NowoBeaconBundle extends Bundle
         $container->addCompilerPass(new RecordingFailureSenderPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new MetricsHttpClientPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new CredentialsProviderPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
+        $container->addCompilerPass(new UsageTokenStoragePass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         // After FrameworkBundle's AddConsoleCommandPass (before removing, priority 0) registers console.command_loader.
         $container->addCompilerPass(new TaskDescriptionCommandLoaderPass(), PassConfig::TYPE_BEFORE_REMOVING, -16);
     }
