@@ -8,21 +8,21 @@
     "packages": [
         {
             "name": "nowo-tech/beacon-php",
-            "version": "v0.3.2",
+            "version": "v0.3.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/beacon-php.git",
-                "reference": "ab88bac88706febb76eda49031a4ee1b1bc4c2c3"
+                "reference": "b1ee2dc5185f64d8605fa0b9b198da5dfe3ad3cd"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/beacon-php/zipball/ab88bac88706febb76eda49031a4ee1b1bc4c2c3",
-                "reference": "ab88bac88706febb76eda49031a4ee1b1bc4c2c3",
+                "url": "https://api.github.com/repos/nowo-tech/beacon-php/zipball/b1ee2dc5185f64d8605fa0b9b198da5dfe3ad3cd",
+                "reference": "b1ee2dc5185f64d8605fa0b9b198da5dfe3ad3cd",
                 "shasum": ""
             },
             "require": {
                 "ext-json": "*",
-                "php": ">=8.2 <8.6",
+                "php": ">=8.2 <8.7",
                 "psr/clock": "^1.0",
                 "psr/http-client": "^1.0",
                 "psr/http-factory": "^1.0",
@@ -36,7 +36,7 @@
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.64",
                 "guzzlehttp/guzzle": "^7.9 || ^8.0",
-                "igor-php/igor-php": "^0.11.0",
+                "igor-php/igor-php": "^0.11.0 || ^0.12.0",
                 "monolog/monolog": "^3.0",
                 "nowo-tech/phpstan-frankenphp": "^1.4",
                 "nyholm/psr7": "^1.8",
@@ -102,7 +102,7 @@
                 "security": "https://github.com/nowo-tech/beacon-php/security/policy",
                 "source": "https://github.com/nowo-tech/beacon-php"
             },
-            "time": "2026-11-20T18:00:17+00:00"
+            "time": "2026-12-13T17:41:05+00:00"
         },
         {
             "name": "psr/cache",
