@@ -22,6 +22,7 @@ use function print_r;
 use function rtrim;
 use function serialize;
 use function str_contains;
+use function strlen;
 use function strtr;
 use function var_export;
 
@@ -38,8 +39,8 @@ final class UsageKeyTest extends TestCase
 
         self::assertSame(hash_hmac('sha256', 'alice@example.test', self::KEY, true), $token);
         // Contract: base64url_nopad(hash_hmac('sha256', $userIdentifier, $usageKey, true)), 43 characters.
-        self::assertSame(rtrim(strtr(base64_encode(hash_hmac('sha256', 'alice@example.test', self::KEY, true)), '+/', '-_'), '='), UsageBatchEncoder::token((string) $token));
-        self::assertSame(43, \strlen(UsageBatchEncoder::token((string) $token)));
+        self::assertSame(rtrim(strtr(base64_encode(hash_hmac('sha256', 'alice@example.test', self::KEY, true)), '+/', '-_'), '='), UsageBatchEncoder::token($token));
+        self::assertSame(43, strlen(UsageBatchEncoder::token($token)));
         self::assertNull($key->problem());
         self::assertNull($key->token(''), 'an empty identifier is nobody');
     }

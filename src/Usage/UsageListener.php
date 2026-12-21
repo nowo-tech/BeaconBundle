@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Usage;
 
 use Nowo\BeaconBundle\Support\IgnoredRequestPath;
+use Scheb\TwoFactorBundle\Security\Authentication\Token\TwoFactorTokenInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
@@ -15,7 +16,6 @@ use Symfony\Component\Security\Core\Authentication\Token\TokenInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 use Throwable;
 
-use function is_a;
 use function is_string;
 use function str_starts_with;
 
@@ -42,11 +42,8 @@ final class UsageListener implements EventSubscriberInterface
 {
     public const PENDING_ATTRIBUTE = 'nowo.authentication_pending';
 
-    /** scheb/2fa: a sign-in in its second step. */
-    public const SCHEB_TWO_FACTOR_TOKEN = 'Scheb\\TwoFactorBundle\\Security\\Authentication\\Token\\TwoFactorTokenInterface';
-
     /**
-     * @param list<string> $ignorePaths  path prefixes (`nowo_beacon.ignore_paths`)
+     * @param list<string> $ignorePaths path prefixes (`nowo_beacon.ignore_paths`)
      * @param list<string> $ignoreRoutes route-name prefixes (`nowo_beacon.ignore_routes`)
      */
     public function __construct(
@@ -119,7 +116,7 @@ final class UsageListener implements EventSubscriberInterface
 
     private function isPersonToken(TokenInterface $token): bool
     {
-        if ($token instanceof NullToken || $token instanceof SwitchUserToken || is_a($token, self::SCHEB_TWO_FACTOR_TOKEN)) {
+        if ($token instanceof NullToken || $token instanceof SwitchUserToken || $token instanceof TwoFactorTokenInterface) {
             return false;
         }
 

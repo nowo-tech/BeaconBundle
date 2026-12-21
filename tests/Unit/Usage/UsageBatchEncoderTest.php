@@ -12,7 +12,6 @@ use Nowo\BeaconBundle\Usage\UsageWindow;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
-use function array_fill;
 use function count;
 use function hash;
 use function json_decode;
@@ -21,6 +20,7 @@ use function str_pad;
 use function strlen;
 
 use const JSON_THROW_ON_ERROR;
+use const STR_PAD_LEFT;
 
 #[CoversClass(UsageBatchEncoder::class)]
 #[CoversClass(UsageBatch::class)]
@@ -73,7 +73,7 @@ final class UsageBatchEncoderTest extends TestCase
 
     public function testNumericRouteNamesStayStrings(): void
     {
-        $batches = $this->encoder()->encode(new UsageWindow([self::HOUR => [404 => [1, 0, 0, []]]], 0, 0), 0);
+        $batches = $this->encoder()->encode(new UsageWindow([self::HOUR => ['404' => [1, 0, 0, []]]], 0, 0), 0);
 
         self::assertStringContainsString('"route":"404"', $batches[0]->body);
         BeaconUsageRules::check($batches[0]->body, self::now());
@@ -107,8 +107,8 @@ final class UsageBatchEncoderTest extends TestCase
         $hours  = [];
         $people = 0;
         for ($i = 0; $i < 2000; ++$i) {
-            $hour  = self::HOUR - intdiv($i, 500) * 3600;
-            $name  = str_pad('r' . $i, 191, 'x');
+            $hour   = self::HOUR - intdiv($i, 500) * 3600;
+            $name   = str_pad('r' . $i, 191, 'x');
             $tokens = [];
             for ($t = 0; $t < 10; ++$t) {
                 $tokens[] = self::token($i . '-' . $t);
@@ -198,7 +198,7 @@ final class UsageBatchEncoderTest extends TestCase
                 foreach ($hour['routes'] as $route) {
                     $key = $hour['hour'] . ' ' . $route['route'];
                     self::assertArrayNotHasKey($key, $seen, 'one entry per route and hour in a batch');
-                    $seen[$key]    = true;
+                    $seen[$key] = true;
                     $counts[$key] ??= [0, 0, 0];
                     $counts[$key][0] += $route['ok'];
                     $counts[$key][1] += $route['client_error'];

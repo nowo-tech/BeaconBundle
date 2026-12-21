@@ -141,8 +141,8 @@ final class UsageBatchEncoder
                     $partSize  = $this->entrySize($part) + self::HOUR_BYTES;
                 }
 
-                $current[]            = $part;
-                $size                += $partSize;
+                $current[] = $part;
+                $size += $partSize;
                 $hours[$part['hour']] = true;
             }
         }
@@ -171,12 +171,12 @@ final class UsageBatchEncoder
             return [$entry];
         }
 
-        $base     = $this->entrySize([...$entry, 'people' => []]) + self::HOUR_BYTES;
-        $perPart  = max(1, intdiv($budget - $base, self::TOKEN_BYTES));
-        $people   = $entry['people'];
-        $parts    = [];
-        $okLeft   = $entry['ok'];
-        $total    = count($people);
+        $base    = $this->entrySize([...$entry, 'people' => []]) + self::HOUR_BYTES;
+        $perPart = max(1, intdiv($budget - $base, self::TOKEN_BYTES));
+        $people  = $entry['people'];
+        $parts   = [];
+        $okLeft  = $entry['ok'];
+        $total   = count($people);
         for ($offset = 0; $offset < $total; $offset += $perPart) {
             $chunk = array_slice($people, $offset, $perPart);
             if ($offset + $perPart >= $total) {

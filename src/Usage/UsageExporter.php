@@ -24,6 +24,7 @@ use function ctype_digit;
 use function function_exists;
 use function gzencode;
 use function hash;
+use function in_array;
 use function intdiv;
 use function is_string;
 use function max;
@@ -33,6 +34,8 @@ use function preg_match;
 use function strlen;
 use function substr;
 use function trim;
+
+use const INF;
 
 /**
  * Sends the usage counts to Beacon's usage ingest (`POST /api/ingest/v1/{projectId}/usage`, payload version 1, Beacon
@@ -259,7 +262,7 @@ final class UsageExporter implements PeriodicExporterInterface
         }
 
         switch (true) {
-            case $status === 401 || $status === 404 || $status === 405:
+            case in_array($status, [401, 404, 405], true):
                 // @igor-ignore - Bounded outbox of the intentionally shared aggregate, emptied here.
                 $this->outbox = [];
                 $this->pause(self::STOP_SECONDS);

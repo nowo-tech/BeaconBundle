@@ -9,6 +9,7 @@ use Nowo\BeaconBundle\Usage\UsageWindow;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
+use function count;
 use function date_default_timezone_get;
 use function date_default_timezone_set;
 use function hash;
@@ -59,6 +60,7 @@ final class UsageAggregatorTest extends TestCase
     public function testHoursAreWholeUtcHoursWhateverThePhpTimeZone(): void
     {
         $zone = date_default_timezone_get();
+        // @phpstan-ignore frankenphp.worker.noDateDefaultTimezoneSet (test only, restored in finally)
         date_default_timezone_set('Pacific/Chatham');
 
         try {
@@ -72,6 +74,7 @@ final class UsageAggregatorTest extends TestCase
 
             self::assertSame([self::HOUR - 3600 => ['home' => [1, 0, 0, []]], self::HOUR => ['home' => [2, 0, 0, []]]], $aggregator->drain()->hours);
         } finally {
+            // @phpstan-ignore frankenphp.worker.noDateDefaultTimezoneSet (test only: restores the zone)
             date_default_timezone_set($zone);
         }
     }
@@ -142,8 +145,8 @@ final class UsageAggregatorTest extends TestCase
         $window = $aggregator->drain();
         $count  = 0;
         foreach ($window->hours as $routes) {
-            self::assertLessThanOrEqual(UsageAggregator::MAX_ROUTES_PER_HOUR, \count($routes));
-            $count += \count($routes);
+            self::assertLessThanOrEqual(UsageAggregator::MAX_ROUTES_PER_HOUR, count($routes));
+            $count += count($routes);
         }
 
         self::assertSame(UsageAggregator::MAX_ROUTES, $count);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Usage;
 
+use function count;
+
 /**
  * One batch ready to send: its id (kept on every retry), its JSON body and the entries it was built from (to split it
  * after a 413). It holds tokens, never identifiers.
@@ -41,7 +43,7 @@ final class UsageBatch
     {
         $count = 0;
         foreach ($this->entries as $entry) {
-            $count += \count($entry['people']);
+            $count += count($entry['people']);
         }
 
         return $count;
@@ -52,6 +54,6 @@ final class UsageBatch
      */
     public function __debugInfo(): array
     {
-        return ['id' => $this->id, 'entries' => \count($this->entries), 'tokens' => $this->tokenCount(), 'attempts' => $this->attempts];
+        return ['id' => $this->id, 'entries' => count($this->entries), 'tokens' => $this->tokenCount(), 'attempts' => $this->attempts];
     }
 }

@@ -57,7 +57,7 @@ final class UsageExporterTest extends TestCase
     }
 
     /**
-     * @param list<int|string|array{0: int, 1: array<string, string>, 2?: string}> $answers status, 'error', or [status, headers, body]
+     * @param list<array{0: int, 1: array<string, string>, 2?: string}|int|string> $answers status, 'error', or [status, headers, body]
      */
     private function exporter(array $answers = [], ?CacheItemPoolInterface $cache = null, string $dsn = self::DSN, string $deploy = 'app|1.0', bool $gzip = true): UsageExporter
     {
@@ -189,7 +189,7 @@ final class UsageExporterTest extends TestCase
         self::assertFalse($exporter->flushIfDue());
         $this->time += 299;
         self::assertFalse($exporter->flushIfDue());
-        $this->time += 1;
+        ++$this->time;
         self::assertTrue($exporter->flushIfDue());
         self::assertCount(1, $this->requests);
     }
@@ -208,7 +208,7 @@ final class UsageExporterTest extends TestCase
         $exporter->flush();
         self::assertCount(1, $this->requests, 'nothing during Retry-After');
 
-        $this->time += 1;
+        ++$this->time;
         $exporter->flush();
         self::assertCount(3, $this->requests);
         self::assertSame($first, $this->batchId(1), 'the retry keeps the batch id');
@@ -227,7 +227,7 @@ final class UsageExporterTest extends TestCase
         $this->time += 59;
         $exporter->flush();
         self::assertCount(1, $this->requests);
-        $this->time += 1;
+        ++$this->time;
         $exporter->flush();
         self::assertCount(2, $this->requests);
 
@@ -237,7 +237,7 @@ final class UsageExporterTest extends TestCase
         $this->time += 299;
         $other->flush();
         self::assertCount(3, $this->requests, 'an unreadable Retry-After waits one flush interval');
-        $this->time += 1;
+        ++$this->time;
         $other->flush();
         self::assertCount(4, $this->requests);
 
@@ -282,7 +282,7 @@ final class UsageExporterTest extends TestCase
         $exporter->flush();
         self::assertCount(1, $this->requests);
 
-        $this->time += 1;
+        ++$this->time;
         $exporter->flush();
         self::assertCount(2, $this->requests);
         self::assertStringContainsString('Usage feature is off', print_r($this->logger->records, true));
@@ -311,7 +311,7 @@ final class UsageExporterTest extends TestCase
         $this->time += UsageExporter::DISABLED_SECONDS - 1;
         $exporter->flush();
         self::assertCount(1, $this->requests);
-        $this->time += 1;
+        ++$this->time;
         $exporter->flush();
         self::assertCount(2, $this->requests);
     }
@@ -378,7 +378,7 @@ final class UsageExporterTest extends TestCase
         for ($i = 1; $i <= $parts; ++$i) {
             self::assertArrayNotHasKey($this->batchId($i), $ids, 'each part has a new id');
             $ids[$this->batchId($i)] = true;
-            $routes = [...$routes, ...$this->payload($i)['hours'][0]['routes']];
+            $routes                  = [...$routes, ...$this->payload($i)['hours'][0]['routes']];
         }
 
         self::assertCount(40, $routes);
@@ -407,6 +407,23 @@ final class UsageExporterTest extends TestCase
         self::assertSame(0, $exporter->pendingBatches());
         $reasons = array_column(array_column($this->logger->records, 'context'), 'reason');
         self::assertSame(['HTTP 422: ' . $text, 'HTTP 422'], $reasons, 'once per interval; a text that is not Beacon\'s fixed one is not logged');
+    }
+
+    public function testTheLogThrottleIsBounded(): void
+    {
+        $answers = [];
+        for ($i = 0; $i < 33; ++$i) {
+            $answers[] = [422, [], 'invalid usage payload: rule ' . $i];
+        }
+
+        $answers[] = [422, [], 'invalid usage payload: rule 0'];
+        $exporter  = $this->exporter($answers);
+        for ($i = 0; $i < 34; ++$i) {
+            $this->hit();
+            $exporter->flush();
+        }
+
+        self::assertCount(34, $this->logger->records, 'at most 32 reasons are remembered; then the throttle starts again');
     }
 
     public function testA400IsDroppedAndTheNextBatchStillGoes(): void
@@ -454,7 +471,7 @@ final class UsageExporterTest extends TestCase
 
     public function testSeveralWorkersSendTheirOwnBatches(): void
     {
-        $first  = $this->exporter();
+        $first = $this->exporter();
         $this->hit();
         $first->flush();
 

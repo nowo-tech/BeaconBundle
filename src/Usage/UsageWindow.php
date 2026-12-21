@@ -13,10 +13,10 @@ namespace Nowo\BeaconBundle\Usage;
 final class UsageWindow
 {
     /**
-     * @param array<int, array<string, array{0: int, 1: int, 2: int, 3: list<string>}>> $hours hour start (Unix
-     *                                                                                          seconds) => route =>
-     *                                                                                          [ok, client_error,
-     *                                                                                          server_error, raw tokens]
+     * `$hours`: hour start (Unix seconds) => route => [ok, client_error, server_error, raw tokens]. A numeric route name
+     * is an int key (PHP arrays); readers cast it back to a string.
+     *
+     * @param array<int, array<array-key, array{0: int, 1: int, 2: int, 3: list<string>}>> $hours
      */
     public function __construct(
         public readonly array $hours,

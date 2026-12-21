@@ -14,7 +14,9 @@ use Nowo\BeaconBundle\Usage\UsageKey;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 
+use function interface_exists;
 use function is_string;
 use function parse_url;
 use function preg_match;
@@ -732,6 +734,10 @@ final class Configuration implements ConfigurationInterface
                             ->min(0)
                             ->max(UsageAggregator::MAX_TOKENS)
                         ->end()
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static fn (array $v): bool => (bool) $v['enabled'] && (bool) $v['people'] && !interface_exists(TokenStorageInterface::class))
+                        ->thenInvalid('nowo_beacon.usage.people needs symfony/security-core (composer require symfony/security-bundle).')
                     ->end()
                 ->end()
             ->end();

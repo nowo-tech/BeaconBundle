@@ -58,7 +58,7 @@ final class UsageAggregator
 
     public const SERVER_ERROR = 2;
 
-    /** @var array<int, array<string, array{0: int, 1: int, 2: int, 3: array<string, true>}>> */
+    /** @var array<int, array<array-key, array{0: int, 1: int, 2: int, 3: array<string, true>}>> */
     private array $hours = [];
 
     private int $entries = 0;
@@ -148,7 +148,7 @@ final class UsageAggregator
         $hours = [];
         foreach ($this->hours as $hour => $routes) {
             foreach ($routes as $route => [$ok, $clientError, $serverError, $people]) {
-                $hours[$hour][(string) $route] = [$ok, $clientError, $serverError, array_keys($people)];
+                $hours[$hour][$route] = [$ok, $clientError, $serverError, array_keys($people)];
             }
         }
 

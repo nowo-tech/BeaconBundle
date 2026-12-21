@@ -103,13 +103,10 @@ use Symfony\Component\Messenger\Event\WorkerMessageFailedEvent;
 use Symfony\Component\Messenger\Event\WorkerStartedEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
-use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-use function array_map;
-use function trim;
-use function str_contains;
 use function array_keys;
+use function array_map;
 use function array_unique;
 use function array_values;
 use function class_exists;
@@ -117,7 +114,9 @@ use function interface_exists;
 use function is_array;
 use function is_string;
 use function rtrim;
+use function str_contains;
 use function strtolower;
+use function trim;
 
 /**
  * Loads `nowo_beacon` configuration and wires the HTTP Envelope client.
@@ -647,9 +646,6 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $people = (bool) $usage['people'];
         if ($people) {
             $this->assertUsageKeySource($container, $usage['key']);
-            if (!interface_exists(TokenStorageInterface::class)) {
-                throw new InvalidConfigurationException('nowo_beacon.usage.people needs symfony/security-core (composer require symfony/security-bundle).');
-            }
         }
 
         $aggregator = new Definition(UsageAggregator::class, [
@@ -731,12 +727,12 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             throw new InvalidConfigurationException('nowo_beacon.usage.key must be a string from an environment variable, e.g. %env(BEACON_USAGE_KEY)%.');
         }
 
-        $container->resolveEnvPlaceholders($key, true, $envs);
+        $container->resolveEnvPlaceholders($key, null, $envs);
         if ($envs === []) {
             throw new InvalidConfigurationException('nowo_beacon.usage.key must come from an environment variable or Symfony secrets (%env(BEACON_USAGE_KEY)%), never a literal value in configuration.');
         }
 
-        foreach (array_keys($envs) as $env) {
+        foreach (array_keys($envs ?? []) as $env) {
             if (str_contains((string) $env, 'APP_SECRET')) {
                 throw new InvalidConfigurationException('nowo_beacon.usage.key must not be the framework secret (APP_SECRET / kernel.secret); use a dedicated key such as %env(BEACON_USAGE_KEY)%.');
             }
