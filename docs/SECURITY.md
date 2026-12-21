@@ -7,6 +7,7 @@
 - [Bundle security measures](#bundle-security-measures)
 - [Remote Messenger commands (1.16+)](#remote-messenger-commands-116)
 - [Stored credentials and rotation (1.25+)](#stored-credentials-and-rotation-125)
+- [Usage counts and people tokens (1.30+)](#usage-counts-and-people-tokens-130)
 - [Supported Versions](#supported-versions)
 - [Reporting a Vulnerability](#reporting-a-vulnerability)
 - [Release security checklist (12.4.1)](#release-security-checklist-1241)
@@ -101,6 +102,20 @@ Opt-in (`credentials_provider`, `instance_settings_bridge`). Client-side control
 | Provider outage / slow database | Read only after the kernel booted; failures fall back to `BEACON_DSN` (then disabled) and never throw into the request; TTL cache (default 60 s) bounds the reads; a forced re-read after a 401 happens at most every 5 s. |
 | Recursion (provider logs → Monolog → Beacon → provider) | Re-entrancy guard: a nested call gets the last snapshot or the configuration. |
 | Worker-mode leaks | The cache holds configuration / provider values only (no request or user data) and expires by time. |
+
+## Usage counts and people tokens (1.30+)
+
+Opt-in (`usage.enabled`, `usage.people`). People tokens are pseudonymous personal data; see
+[USAGE-COUNTS.md](USAGE-COUNTS.md#personal-data-gdpr). Client-side controls:
+
+| Threat | Controls |
+|---|---|
+| An identifier (e-mail, user id) reaching Beacon, a log, a dump or an exception | The identifier is passed straight from `UserInterface::getUserIdentifier()` to `hash_hmac()` (`#[SensitiveParameter]`) and never assigned or kept; the aggregate, the outbox and the batches hold 32-byte HMACs / their base64url form only; `__debugInfo()` of the aggregate and batches shows counts; the person filter's exceptions are swallowed unlogged; no Messenger message is involved. Tested on a booted kernel: no identifier in any request body, log record or `var_export()` of the aggregate. |
+| A weak or shared key (dictionary attack on tokens) | `usage.key` only from `%env()%` / Symfony secrets (a literal value fails the build), at least 32 bytes, never `APP_SECRET` / `kernel.secret` (refused at build, and compared with `kernel.secret` at runtime); no fallback to any other secret. The key is held in a `SensitiveParameterValue`, masked in dumps, not serializable, never logged. |
+| Counting the wrong people | Anonymous / `NullToken`, `SwitchUserToken` (`IS_IMPERSONATOR`), tokens pending a second factor (`nowo.authentication_pending`, scheb/2fa) and users the host port refuses are never people; 4xx / 5xx never carry a token. |
+| Unbounded memory or payload (DoS) | At most 2 000 entries (500 an hour) and 20 000 tokens in memory (about 4 MiB), the excess counted in `dropped`; bodies under 480 KiB; one window of batches kept for a retry. |
+| Retry storms against Beacon | One attempt per batch and flush; 401 / 404 pause 24 h, 403 one hour, 429 `Retry-After` (≤ 1 h), 5xx one interval and 3 attempts; pauses shared through `cache.app`; no redirects; a client without retries. |
+| Credential disclosure | The DSN pair travels in `X-Beacon-Auth` only (never the URL); logs carry a status, a class name or Beacon's fixed 422 text (checked against `invalid usage payload: …`), never a URL, body, token or key. |
 
 ## Supported Versions
 

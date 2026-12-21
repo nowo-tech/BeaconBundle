@@ -11,6 +11,7 @@ use Nowo\BeaconBundle\Usage\UsageListener;
 use Nowo\BeaconBundle\Usage\UsagePersonFilterInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use RuntimeException;
 use Scheb\TwoFactorBundle\Security\Authentication\Token\TwoFactorTokenInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -209,6 +210,13 @@ final class UsageListenerTest extends TestCase
         self::assertSame([3, 0, 0, []], $this->only());
         self::assertSame(0, $filter->calls);
         self::assertSame([UsageKey::TOO_SHORT], array_column(array_column($logger->records, 'context'), 'reason'));
+    }
+
+    public function testTheListenerHoldsNoRequestState(): void
+    {
+        foreach ((new ReflectionClass(UsageListener::class))->getProperties() as $property) {
+            self::assertTrue($property->isReadOnly(), $property->getName() . ' must be readonly: nothing of a request may survive it');
+        }
     }
 
     public function testTheIdentifierIsKeptNowhere(): void

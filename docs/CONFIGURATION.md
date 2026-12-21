@@ -10,6 +10,7 @@
 - [Credentials provider and rotation (1.25+)](#credentials-provider-and-rotation-125)
 - [DSN policy (1.28+)](#dsn-policy-128)
 - [Metrics exporter (1.29+)](#metrics-exporter-129)
+- [Usage counts (1.30+)](#usage-counts-130)
 - [Timeout hierarchy (REQ-RUNTIME-001)](#timeout-hierarchy-req-runtime-001)
 - [Translations](#translations)
 - [Important behavior](#important-behavior)
@@ -413,6 +414,24 @@ Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. 
   credentials never appear in logs. With a `credentials_provider`, the exporter follows rotations.
 - **No extra database work.** The query counter only increments an integer; no SQL text or parameter is read.
 - At most 512 data points per request (larger windows are sent as several requests).
+
+## Usage counts (1.30+)
+
+`nowo_beacon.usage` (off by default) sends requests per UTC hour, route name and outcome to Beacon's usage ingest
+(Beacon 1.219+), and with `usage.people` the distinct people of each route as HMAC tokens made with a dedicated key from
+an environment variable. Settings, who counts as a person, the payload, Beacon's answers and the GDPR notes are in
+[USAGE-COUNTS.md](USAGE-COUNTS.md).
+
+```yaml
+nowo_beacon:
+    usage:
+        enabled: true
+        people: true
+        key: '%env(BEACON_USAGE_KEY)%'
+```
+
+The usage route only exists under the versioned prefix (`/api/ingest/v1/{projectId}/usage`); `ingest_paths: legacy`
+does not apply to it.
 
 ## Ingest paths (versioned, legacy fallback)
 

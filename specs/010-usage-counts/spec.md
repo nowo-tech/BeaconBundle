@@ -63,7 +63,8 @@ As an operator, usage never slows a response, never grows without bound and neve
   `(unmatched)` without a route, `(invalid-route-name)` for names Beacon would refuse.
 - **FR-USE-003**: Person = authenticated token user, not `NullToken`, not `SwitchUserToken`, not a token with the
   `nowo.authentication_pending` attribute or a scheb/2fa `TwoFactorTokenInterface`, not refused by the host port; only
-  for 1xx–3xx answers.
+  for 1xx–3xx answers. The token is read from `security.untracked_token_storage` when SecurityBundle provides it
+  (`UsageTokenStoragePass`), so reading it never marks the session as used.
 - **FR-USE-004**: `UsageKey`: env-only key, ≥ 32 bytes, ≠ `kernel.secret`, held in `SensitiveParameterValue`, not
   serializable; the identifier is passed directly to `hash_hmac` and not kept.
 - **FR-USE-005**: `UsageAggregator`: bounded, UTC whole hours (Unix clock), raw 32-byte tokens, `dropped` counts.

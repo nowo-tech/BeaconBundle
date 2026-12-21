@@ -89,6 +89,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_beacon.usage` (off by default): requests per UTC hour, route name and outcome (`ok` / `client_error` /
+  `server_error`) sent to Beacon's usage ingest (`POST /api/ingest/v1/{projectId}/usage`, payload version 1, **Beacon
+  1.219** or later with the project's Usage feature on), with the flush, back-off and worker rules of the metrics
+  exporter. See [USAGE-COUNTS.md](USAGE-COUNTS.md) and spec `specs/010-usage-counts`.
+  - `usage.people` (off by default): the distinct people of each route and hour as tokens,
+    `base64url(HMAC-SHA-256(usage key, user identifier))`. Only signed-in users with a 1xx–3xx answer; never anonymous
+    requests, impersonation, sign-ins waiting for a second factor, or users a new host port
+    `Nowo\BeaconBundle\Usage\UsagePersonFilterInterface` (`usage.person_filter`) refuses.
+  - `usage.key` from an environment variable only (≥ 32 bytes); a literal value, `APP_SECRET` or `kernel.secret` is
+    refused; without a valid key nobody is counted and one warning per process says why. The identifier never leaves
+    the HMAC call.
+  - Bounds of the contract (2 000 routes, 500 an hour, 20 000 tokens, 48 hours, 512 KiB) with the excess reported in
+    `dropped`; batch ids kept on retries; 401 / 403 / 404 / 413 / 422 / 429 handled as the contract says, never in a
+    loop.
+- `Nowo\BeaconBundle\Metrics\PeriodicExporterInterface` (internal): `MetricsFlushListener` drives both exporters.
+
 ## [1.29.0] - 2026-12-15
 
 ### Added

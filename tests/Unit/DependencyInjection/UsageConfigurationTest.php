@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Tests\Unit\DependencyInjection;
 
 use Nowo\BeaconBundle\DependencyInjection\Compiler\MetricsHttpClientPass;
+use Nowo\BeaconBundle\DependencyInjection\Compiler\UsageTokenStoragePass;
 use Nowo\BeaconBundle\DependencyInjection\Configuration;
 use Nowo\BeaconBundle\DependencyInjection\NowoBeaconExtension;
 use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
@@ -25,6 +26,7 @@ use function str_starts_with;
 #[CoversClass(Configuration::class)]
 #[CoversClass(NowoBeaconExtension::class)]
 #[CoversClass(MetricsHttpClientPass::class)]
+#[CoversClass(UsageTokenStoragePass::class)]
 final class UsageConfigurationTest extends TestCase
 {
     private const DSN = 'https://pk:sk@beacon.example.test/42';
@@ -160,5 +162,24 @@ final class UsageConfigurationTest extends TestCase
         $container->setDefinition(MetricsHttpClientPass::TRANSPORT, new Definition('stdClass'));
         (new MetricsHttpClientPass())->process($container);
         self::assertEquals(new Reference(MetricsHttpClientPass::TRANSPORT), $container->getDefinition(UsageExporter::class)->getArgument('$httpClient'));
+    }
+
+    public function testTheUntrackedTokenStorageIsPreferredSoTheSessionIsNotMarkedUsed(): void
+    {
+        $pass = new UsageTokenStoragePass();
+        $pass->process(new ContainerBuilder());
+
+        $counts = $this->load(['enabled' => true]);
+        $counts->setDefinition(UsageTokenStoragePass::UNTRACKED, new Definition('stdClass'));
+        $pass->process($counts);
+        self::assertNull($counts->getDefinition(UsageListener::class)->getArgument('$tokenStorage'), 'without people no storage is read');
+
+        $people = $this->load(['enabled' => true, 'people' => true]);
+        $pass->process($people);
+        self::assertEquals(new Reference('security.token_storage', ContainerBuilder::NULL_ON_INVALID_REFERENCE), $people->getDefinition(UsageListener::class)->getArgument('$tokenStorage'), 'no SecurityBundle: the plain storage');
+
+        $people->setDefinition(UsageTokenStoragePass::UNTRACKED, new Definition('stdClass'));
+        $pass->process($people);
+        self::assertEquals(new Reference(UsageTokenStoragePass::UNTRACKED), $people->getDefinition(UsageListener::class)->getArgument('$tokenStorage'));
     }
 }

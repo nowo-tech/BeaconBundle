@@ -110,6 +110,30 @@
 
 ## Unreleased
 
+From **1.29.x**: no configuration change is required and nothing changes by default: `nowo_beacon.usage` is **off**
+and registers nothing while off.
+
+The usage section sends payload version 1 of Beacon's usage ingest, which **Beacon v1.219** and later accept (the
+project's *Usage* feature must be on; an older Beacon answers 404 and the bundle stops sending for a day). To turn it
+on:
+
+```yaml
+nowo_beacon:
+    usage:
+        enabled: true
+        people: true                      # optional: distinct people as HMAC tokens
+        key: '%env(BEACON_USAGE_KEY)%'    # ≥ 32 bytes, e.g. openssl rand -base64 48; never APP_SECRET
+        # person_filter: App\Beacon\UsagePersonFilter
+```
+
+- `people` needs `symfony/security-core` (the security bundle) and a key from an environment variable or Symfony
+  secrets; a literal key in a configuration file fails the container build.
+- People tokens are pseudonymous personal data: mention the usage statistics in your privacy notice (see
+  [USAGE-COUNTS.md](USAGE-COUNTS.md#personal-data-gdpr)). Rotating the key splits the people counts at the change.
+- Service accounts: implement `Nowo\BeaconBundle\Usage\UsagePersonFilterInterface` and set `usage.person_filter`.
+- `MetricsFlushListener` now accepts any `PeriodicExporterInterface` (internal; the constructor still takes the metrics
+  exporter).
+
 ## To 1.29.0
 
 From **1.28.x**:
