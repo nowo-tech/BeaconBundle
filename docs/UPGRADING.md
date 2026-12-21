@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.30.0](#to-1300)
 - [To 1.29.0](#to-1290)
 - [To 1.28.0](#to-1280)
 - [To 1.27.2](#to-1272)
@@ -109,6 +110,14 @@
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
 
 ## Unreleased
+
+## To 1.30.0
+
+From **1.29.0**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
 
 From **1.29.x**: no configuration change is required and nothing changes by default: `nowo_beacon.usage` is **off**
 and registers nothing while off.
