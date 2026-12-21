@@ -116,7 +116,9 @@ and registers nothing while off.
 The usage section sends payload version 1 of Beacon's usage ingest, which **Beacon v1.219** and later accept (the
 project's *Usage* feature must be on; an older Beacon answers 404 and the bundle stops sending for a day). FrankenPHP
 worker mode is recommended; classic PHP-FPM hosts send at most once per `usage.min_interval` (60 s) through APCu or a
-file spool under `var/cache/` (keep it out of backups). To turn it on:
+file spool under `var/cache/` (keep it out of backups; `usage.spool_dir` must belong to the PHP-FPM user, one per
+application). APCu does not isolate applications that share one PHP-FPM pool: give an application that does not trust
+the others its own pool, or set `usage.shared_store: file`. To turn it on:
 
 ```yaml
 nowo_beacon:

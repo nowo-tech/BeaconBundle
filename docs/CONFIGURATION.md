@@ -435,7 +435,8 @@ nowo_beacon:
 ```
 
 Worker mode keeps the counts in memory (recommended); classic PHP-FPM processes share them through APCu or a file
-spool (`0700` / `0600`, tokens only, bounded). Details in [USAGE-COUNTS.md](USAGE-COUNTS.md#classic-processes-the-shared-store).
+spool (`0700` / `0600`, tokens only, bounded; `spool_dir` must belong to the PHP-FPM user, one per application; APCu
+gives no isolation inside one pool: one pool per untrusting application, or `shared_store: file`). Details in [USAGE-COUNTS.md](USAGE-COUNTS.md#classic-processes-the-shared-store).
 
 The usage route only exists under the versioned prefix (`/api/ingest/v1/{projectId}/usage`); `ingest_paths: legacy`
 does not apply to it.

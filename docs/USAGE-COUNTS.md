@@ -136,7 +136,7 @@ The **token key** is derived inside the bundle from the usage key; Beacon's cont
 
 | `token_period` | Token key | Effect |
 | --- | --- | --- |
-| `month` (default) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")` (UTC month) | A person's tokens change every month: no link between months. Hour, day and month counts stay exact (Beacon merges the hourly sketches inside one month); a week or a local day across the change of month counts people active on both sides twice; a distinct count across months is impossible. |
+| `month` (default) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")` (UTC month) | A person's tokens change every month: no link between months. Hour counts, and day and month counts in UTC, stay exact (Beacon merges the hourly sketches inside one UTC month); a week, or a local (non-UTC) day or month across the UTC change of month, counts people active on both sides twice; a distinct count across months is impossible. |
 | `none` | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId)` | Stable tokens per project: cross-month counts, but one person stays linkable across months. |
 
 Both are per Beacon project: one usage key reused by several applications or projects never links a person across
@@ -224,25 +224,33 @@ outside a worker, or `classic`, each request adds its counts to a store shared b
 after `min_interval` (60 s) that gets the store's lock sends everything:
 
 - **APCu** (`shared_store: auto` and APCu enabled in the process): shared memory of the PHP-FPM pool, never on disk.
-  Keys carry a hash of the project directory and environment, so applications sharing a pool never mix.
+  Keys carry a hash of the project directory and environment, so applications sharing a pool do not mix by mistake;
+  this is **no isolation**: every script of one pool can read the whole APCu cache. Run an application that does not
+  trust the others in its own PHP-FPM pool (its own user), or set `shared_store: file`.
 - **File spool** otherwise: `spool_dir` (default `var/cache/<env>/nowo_beacon_usage`), directory mode `0700`, files
-  `0600` whatever the umask; a directory others could read is closed first, or not used (one warning).
+  `0600` whatever the umask; a directory others could read is closed first. **`spool_dir` must belong to the PHP-FPM
+  user**, and each application needs its own: the directory is created only by a request with counts (never by a
+  console command, `due` or the lock), and a directory owned by another user, read-only or not closable is not used
+  (one warning per hour across processes through `cache.app`; the counts are lost until it is fixed). The purge never
+  follows a link and never touches a directory of another user.
 
 Rules both follow:
 
 - It holds route names, counts and **people tokens — never an identifier or the key**, only until the next export
   (`min_interval`, longer only during a `429` / `5xx` pause): what was claimed is deleted, and anything older than 48
   hours is deleted unread.
-- **Bounded**: 8 MiB of counts; beyond, only the size of what did not fit is kept and sent in `dropped`. The claimed
+- **Bounded**: 8 MiB of counts; beyond, what did not fit only adds to one `dropped` counter (APCu `apcu_inc`, or a
+  small file under `flock`), so every overflow is reported in `dropped`. The claimed
   counts go through the same bounds as a worker (`max_routes`, `max_people`, 500 routes an hour).
 - **One flusher, no double counting**: the flush takes a non-blocking lock (`flock` / `apcu_add`); the counts are
   claimed atomically (rename / delete of the claimed entries); the batches are kept in an outbox until Beacon answered,
   so a process that crashes mid-flush leaves them, with **the same batch ids**, to the next flusher (Beacon ignores a
   batch it already has), and a retry by another process keeps the id too. A crash loses at most the counts of the
   crashed request.
-- **Emptied on change**: the store is named after the token key (key, Beacon project and month), so a rotated key,
-  another project or a new month starts a new store and the old one is deleted at the next flush (with `token_period:
-  month` the last minute of a month may be lost this way).
+- **Emptied on change**: the store is named after the per-project key (key and Beacon project), so a rotated key or
+  another project starts a new store and the old one is deleted at the next flush. A **change of month keeps the
+  store**: every entry already carries the tokens of its own month, so counts not yet sent and held batches survive
+  it.
 - A `cache:clear` (file spool) or a PHP-FPM restart (APCu) loses at most one `min_interval` of counts.
 - **Backups**: the default spool is under `var/cache/`, which SiteBackup excludes by default (`backup.exclude_patterns`
   `var/cache/*`). Hosts that change those patterns, or `spool_dir`, add the spool to `backup.forbidden_paths` (which

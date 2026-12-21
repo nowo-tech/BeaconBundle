@@ -80,8 +80,10 @@ As an operator, usage never slows a response, never grows without bound and neve
   most once per hour, across processes through `cache.app`).
 - **FR-USE-009**: Classic processes share their counts through `UsageSpoolInterface` (APCu per application, or a
   `flock`ed file spool `0700`/`0600`): at most one export per host and `min_interval` (60 s), bounded with the overflow
-  in `dropped`, atomic claim, outbox keeping batch ids across crashes and processes, 48 h expiry, emptied on a key /
-  project / period change. Persistent processes keep the in-memory aggregate.
+  in one `dropped` counter, atomic claim, outbox keeping batch ids across crashes and processes, 48 h expiry, emptied
+  on a key / project change and kept across a month change; the spool directory is created only by a request with
+  counts and used only when it belongs to the process user and is writable (one throttled warning otherwise), links are
+  never followed (audit ZOQ). Persistent processes keep the in-memory aggregate.
 - **FR-USE-008**: Docs: `docs/USAGE-COUNTS.md` (what is sent, GDPR, retention on Beacon, rotation, how to turn it off),
   CONFIGURATION, SECURITY, FRANKENPHP-WORKER-AUDIT, CHANGELOG `[Unreleased]`, UPGRADING (Beacon v1.219).
 

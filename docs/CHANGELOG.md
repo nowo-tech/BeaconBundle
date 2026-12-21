@@ -108,7 +108,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     stay in place with usage or people off. The identifier never leaves the HMAC call.
   - Shared store for classic processes (`usage.shared_store`, `usage.spool_dir`): tokens only, owner-only, bounded
     (overflow in `dropped`), one flusher per host, atomic claim, batch ids kept across processes and crashes, 48 h
-    expiry, emptied on a key, project or period change; APCu keys per application.
+    expiry, emptied on a key or project change (a month change keeps pending counts and held batches); APCu keys per
+    application (no isolation inside one PHP-FPM pool: one pool per untrusting application, or `shared_store: file`).
+    The file spool is created only by a request with counts and used only when it belongs to the PHP user and is
+    writable (one warning per hour across processes otherwise); every overflow is reported through one `dropped`
+    counter; the `lock` file is `0600`; the purge never follows links.
   - Bounds of the contract (2 000 routes, 500 an hour, 20 000 tokens, 48 hours, bodies under 400 KiB) with the excess
     reported in `dropped`; hours are sent once they started. Beacon's answers: 401 / 403 drop and pause 1 h, 404 / 405
     24 h, 413 / 422 drop (never retried or split, logged once an hour), 429 `Retry-After` or 5 min, 408 / 5xx /
