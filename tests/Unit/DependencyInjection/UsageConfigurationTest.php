@@ -29,6 +29,8 @@ use function array_slice;
 use function json_encode;
 use function str_starts_with;
 
+use const E_USER_DEPRECATED;
+
 #[CoversClass(Configuration::class)]
 #[CoversClass(NowoBeaconExtension::class)]
 #[CoversClass(MetricsHttpClientPass::class)]
@@ -249,5 +251,31 @@ final class UsageConfigurationTest extends TestCase
         $people->setDefinition(UsageTokenStoragePass::UNTRACKED, new Definition('stdClass'));
         $pass->process($people);
         self::assertEquals(new Reference(UsageTokenStoragePass::UNTRACKED), $people->getDefinition(UsageListener::class)->getArgument('$tokenStorage'));
+    }
+
+    public function testTokenPeriodNoneIsDeprecatedAndMonthIsNot(): void
+    {
+        $notices = [];
+        // @phpstan-ignore frankenphp.worker.noSetErrorExceptionHandler
+        set_error_handler(static function (int $level, string $message) use (&$notices): bool {
+            if ($level === E_USER_DEPRECATED) {
+                $notices[] = $message;
+            }
+
+            return true;
+        });
+        try {
+            $container = new ContainerBuilder();
+            $this->load(['enabled' => true, 'people' => true, 'key' => self::env($container, 'BEACON_USAGE_KEY')], self::DSN, $container);
+            self::assertSame([], $notices, 'the default month triggers nothing');
+            $container = new ContainerBuilder();
+            $this->load(['enabled' => true, 'people' => true, 'key' => self::env($container, 'BEACON_USAGE_KEY'), 'token_period' => 'none'], self::DSN, $container);
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertCount(1, $notices);
+        self::assertStringContainsString('"nowo_beacon.usage.token_period: none" setting is deprecated', $notices[0]);
+        self::assertStringContainsString('Since nowo-tech/beacon-bundle 1.30.1', $notices[0]);
     }
 }

@@ -90,6 +90,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Deprecated
+
+- `nowo_beacon.usage.token_period: none` is deprecated and triggers a deprecation notice; it will be removed in the
+  next minor version. Stable tokens link one person across months, against data minimisation. The default `month`
+  is unchanged.
+
 ### Documentation
 
 - Usage counts are by day and by month only: the weekly counts are removed from [USAGE-COUNTS.md](USAGE-COUNTS.md)

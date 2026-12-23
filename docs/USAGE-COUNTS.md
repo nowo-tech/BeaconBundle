@@ -53,7 +53,7 @@ made and no request is sent.
 | `usage.enabled` | bool | `false` | Count requests and send the counts. |
 | `usage.people` | bool | `false` | Also count distinct people as tokens. Needs `symfony/security-core` and a key. |
 | `usage.key` | string (env) | `null` | At least 32 bytes with at least 16 distinct bytes, only from `%env()%` (or Symfony secrets). A literal value, `APP_SECRET` or `kernel.secret` is refused when the container is built. It may stay in place with `enabled` or `people` off. |
-| `usage.token_period` | `month` \| `none` | `month` | `month`: the token key is derived per Beacon project and UTC calendar month; `none`: per project only. See [the usage key](#the-usage-key). |
+| `usage.token_period` | `month` \| `none` (deprecated) | `month` | `month`: the token key is derived per Beacon project and UTC calendar month; `none` (deprecated since 1.30.1, removed in the next minor): per project only. See [the usage key](#the-usage-key). |
 | `usage.person_filter` | service id | `null` | A `Nowo\BeaconBundle\Usage\UsagePersonFilterInterface`; `false` = not a person. |
 | `usage.flush_interval` | int, 1–3600 | `300` | Seconds between exports in a persistent process (≤ 1 hour, as Beacon expects). |
 | `usage.min_interval` | int, 1–3600 | `60` | Classic processes: seconds between two exports of the whole host. |
@@ -137,7 +137,7 @@ The **token key** is derived inside the bundle from the usage key; Beacon's cont
 | `token_period` | Token key | Effect |
 | --- | --- | --- |
 | `month` (default) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")` (UTC month) | A person's tokens change every month: no link between months. Hour counts, and day and month counts in UTC, stay exact (Beacon merges the hourly sketches inside one UTC month); a local (non-UTC) day or month across the UTC change of month, counts people active on both sides twice; a distinct count across months is impossible. |
-| `none` | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId)` | Stable tokens per project: cross-month counts, but one person stays linkable across months. |
+| `none` (**deprecated** since 1.30.1, removed in the next minor) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId)` | Stable tokens per project: cross-month counts, but one person stays linkable across months, against data minimisation. Setting it triggers a deprecation notice. |
 
 Both are per Beacon project: one usage key reused by several applications or projects never links a person across
 them. The default (`month`) is confirmed by the owner with the release; it is one setting.
@@ -271,7 +271,8 @@ Rules both follow:
 - **Linkability**: the token key is derived per Beacon project, and by default per UTC month (`token_period: month`):
   whoever sees payloads (Beacon, a TLS-terminating proxy) can link one person's routes and hours inside one month of
   one project, not across months or projects. A distinct count across months is then impossible. With
-  `token_period: none` tokens are stable per project and link a person across months.
+  `token_period: none` tokens are stable per project and link a person across months; `none` is deprecated since
+  1.30.1 and will be removed in the next minor.
 - **In Beacon** (D-20261221-76): each token is combined with a key of the project (HMAC-SHA-256, first 64 bits), added
   to a HyperLogLog sketch and discarded; it is not stored, logged or queued. Counts under 5 are shown as "fewer than 5".
   Retention: requests per hour and route 35 days; per day 3 years; people sketches per hour and per route and day 35
