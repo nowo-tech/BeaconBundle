@@ -696,6 +696,10 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $flush->setPublic(false);
         $container->setDefinition('nowo.beacon.usage.flush_listener', $flush);
 
+        if ((string) $usage['token_period'] === UsageKey::PERIOD_NONE) {
+            trigger_deprecation('nowo-tech/beacon-bundle', '1.30.1', 'The "nowo_beacon.usage.token_period: none" setting is deprecated and will be removed in the next minor version: stable tokens link one person across months. Use the default "month".');
+        }
+
         $key = null;
         if ($people) {
             $key = new Definition(UsageKey::class, [

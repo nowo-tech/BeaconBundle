@@ -220,7 +220,7 @@ public function report(): void
 ### Quick HTTP checks (server side)
 
 Successful ingest (valid key + envelope) → `200`.  
-Unknown or invalid key (including a wrong secret) → `401`.  
+Unknown or invalid key (including a wrong secret) → `401`. A `401` can also mean an unknown project: this is deliberate (Beacon offers no way to find out whether a project exists), and the client pauses for 1 hour.  
 Missing auth → `401`.  
 Project ingestion suspended (valid key) → `403`.  
 Empty/invalid body → `400`.

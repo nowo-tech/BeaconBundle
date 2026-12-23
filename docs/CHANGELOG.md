@@ -90,6 +90,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Deprecated
+
+- `nowo_beacon.usage.token_period: none` is deprecated and triggers a deprecation notice; it will be removed in the
+  next minor version. Stable tokens link one person across months, against data minimisation. The default `month`
+  is unchanged.
+
+### Fixed
+
+- File usage spool: the 48-hour cleanup keeps the `last` flush-time file, as it keeps `lock`. That file holds the time
+  given by the exporter and is renewed on every flush, so `usage.min_interval` no longer depends on the spool's own clock.
+
+### Documentation
+
+- Usage counts are by day and by month only: the weekly counts are removed from [USAGE-COUNTS.md](USAGE-COUNTS.md)
+  (no code change: the bundle only sends hourly counts and tokens), and there is no distinct count across months with
+  the default `token_period: month`.
+- A `401` from Beacon can also mean an unknown project. This is deliberate (no way to tell whether a project exists);
+  the client pauses for 1 hour. Documented in `GETTING_STARTED.md`, `USAGE.md` and `USAGE-COUNTS.md`.
+
 ## [1.30.0] - 2026-12-21
 
 ### Added

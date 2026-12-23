@@ -699,7 +699,7 @@ final class Configuration implements ConfigurationInterface
                             ->defaultNull()
                         ->end()
                         ->enumNode('token_period')
-                            ->info('month (default) = the token key is derived per Beacon project and UTC calendar month: a person\'s tokens change every month; hour counts and UTC day and month counts stay exact (local days or months across the UTC change of month count people twice), a distinct count across months is impossible. none = per Beacon project only (stable tokens: cross-month counts, but one person stays linkable across months). The owner confirms the default with the release.')
+                            ->info('month (default) = the token key is derived per Beacon project and UTC calendar month: a person\'s tokens change every month; hour counts and UTC day and month counts stay exact (local days or months across the UTC change of month count people twice), a distinct count across months is impossible. none (deprecated since 1.30.1, removed in the next minor) = per Beacon project only (stable tokens: cross-month counts, but one person stays linkable across months). The owner confirms the default with the release.')
                             ->values([UsageKey::PERIOD_MONTH, UsageKey::PERIOD_NONE])
                             ->defaultValue(UsageKey::PERIOD_MONTH)
                         ->end()

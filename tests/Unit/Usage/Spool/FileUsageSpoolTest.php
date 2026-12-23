@@ -457,6 +457,20 @@ final class FileUsageSpoolTest extends TestCase
         self::assertTrue($this->spool()->due(1060.0, 60));
     }
 
+    public function testTheCleanupNeverRemovesTheLastFlushTime(): void
+    {
+        // The flush time comes from the caller's clock; the 48-hour cleanup runs on the spool's own.
+        $spool = $this->spool(now: 1000.0 + 3 * FileUsageSpool::MAX_AGE);
+        $spool->push(self::window('home', 1));
+        self::assertTrue($spool->lock());
+        $spool->flushed(1000.0);
+        $spool->claim(self::encode());
+        $spool->unlock();
+
+        self::assertFalse($spool->due(1059.0, 60), 'min_interval still holds after the cleanup');
+        self::assertTrue($spool->due(1060.0, 60));
+    }
+
     public function testBrokenFilesNeverThrow(): void
     {
         $spool = $this->spool();

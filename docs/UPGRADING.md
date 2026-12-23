@@ -111,6 +111,10 @@
 
 ## Unreleased
 
+- `nowo_beacon.usage.token_period: none` is deprecated (a deprecation notice is triggered when it is set) and will be
+  removed in the next minor version. Remove the setting, or set `month` (the default). Tokens then change every UTC
+  month, so a distinct count of people across months is no longer possible.
+
 ## To 1.30.0
 
 From **1.29.0**:
