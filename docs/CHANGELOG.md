@@ -90,6 +90,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Documentation
+
+- Usage counts are by day and by month only: the weekly counts are removed from [USAGE-COUNTS.md](USAGE-COUNTS.md)
+  (no code change: the bundle only sends hourly counts and tokens), and there is no distinct count across months with
+  the default `token_period: month`.
+- A `401` from Beacon can also mean an unknown project. This is deliberate (no way to tell whether a project exists);
+  the client pauses for 1 hour. Documented in `GETTING_STARTED.md`, `USAGE.md` and `USAGE-COUNTS.md`.
+
 ## [1.30.0] - 2026-12-21
 
 ### Added
