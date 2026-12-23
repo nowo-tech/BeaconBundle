@@ -96,6 +96,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   next minor version. Stable tokens link one person across months, against data minimisation. The default `month`
   is unchanged.
 
+### Fixed
+
+- File usage spool: the 48-hour cleanup keeps the `last` flush-time file, as it keeps `lock`. That file holds the time
+  given by the exporter and is renewed on every flush, so `usage.min_interval` no longer depends on the spool's own clock.
+
 ### Documentation
 
 - Usage counts are by day and by month only: the weekly counts are removed from [USAGE-COUNTS.md](USAGE-COUNTS.md)

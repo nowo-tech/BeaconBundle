@@ -80,7 +80,7 @@ use const LOCK_UN;
  *   claim files they came from, and only then are the claim files removed. After a crash, an outbox removes the claim
  *   files it names before it is sent again (same batch ids), and leftover claim files are claimed: nothing is sent
  *   twice or lost.
- * - Files older than 48 hours, and the directories of other namespaces (another usage key or project) owned by this
+ * - Files older than 48 hours (except `lock` and `last`), and the directories of other namespaces (another usage key or project) owned by this
  *   user, are removed on claim; links are never followed.
  *
  * @internal
@@ -515,7 +515,8 @@ final class FileUsageSpool implements UsageSpoolInterface
         $limit = ($this->now)() - self::MAX_AGE;
         foreach (self::files($this->dir) as $name => $file) {
             $mtime = @filemtime($file);
-            if ($name !== self::LOCK && $mtime !== false && $mtime < $limit) {
+            // `last` holds the time flushed() was given (the exporter's clock), renewed on every flush: never aged here.
+            if ($name !== self::LOCK && $name !== self::LAST && $mtime !== false && $mtime < $limit) {
                 @unlink($file);
             }
         }
