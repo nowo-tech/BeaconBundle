@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[1.30.1] - 2026-12-23](#1301---2026-12-23)
 - [[1.30.0] - 2026-12-21](#1300---2026-12-21)
 - [[1.29.0] - 2026-12-15](#1290---2026-12-15)
 - [[1.28.0] - 2026-12-15](#1280---2026-12-15)
@@ -89,6 +90,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - [[1.0.0] - 2026-07-20](#100---2026-07-20)
 
 ## [Unreleased]
+
+## [1.30.1] - 2026-12-23
+
+### Deprecated
+
+- `nowo_beacon.usage.token_period: none` is deprecated and triggers a deprecation notice; it will be removed in the
+  next minor version. Stable tokens link one person across months, against data minimisation. The default `month`
+  is unchanged.
+
+### Fixed
+
+- File usage spool: the 48-hour cleanup keeps the `last` flush-time file, as it keeps `lock`. That file holds the time
+  given by the exporter and is renewed on every flush, so `usage.min_interval` no longer depends on the spool's own clock.
+
+### Documentation
+
+- Usage counts are by day and by month only: the weekly counts are removed from [USAGE-COUNTS.md](USAGE-COUNTS.md)
+  (no code change: the bundle only sends hourly counts and tokens), and there is no distinct count across months with
+  the default `token_period: month`.
+- A `401` from Beacon can also mean an unknown project. This is deliberate (no way to tell whether a project exists);
+  the client pauses for 1 hour. Documented in `GETTING_STARTED.md`, `USAGE.md` and `USAGE-COUNTS.md`.
 
 ## [1.30.0] - 2026-12-21
 
@@ -1287,7 +1309,7 @@ Improve test coverage for trace, fatal, and console code paths (REQ-TEST-003).
 - Expanded documentation set for installation, configuration, usage, release, security, performance, Engram, and Spec Kit workflows.
 - Demo routes covering message capture, manual exception capture, listener-triggered exceptions, ignored exceptions, fingerprints, and runtime status.
 
-[Unreleased]: https://github.com/nowo-tech/BeaconBundle/compare/v1.30.0...HEAD
+[Unreleased]: https://github.com/nowo-tech/BeaconBundle/compare/v1.30.1...HEAD
 [1.13.1]: https://github.com/nowo-tech/BeaconBundle/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/nowo-tech/BeaconBundle/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nowo-tech/BeaconBundle/compare/v1.11.1...v1.12.0

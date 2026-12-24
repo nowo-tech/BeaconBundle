@@ -400,7 +400,7 @@ v1\n{id}\n{project}\n{action}\n{failure_transport}\n{message_id}\n{issued_at}\n{
 - In workers (`poll_in_workers: true`) the poll runs on `WorkerRunningEvent` — between messages and while idle, **never while a message is being handled** — when the next poll is due on a monotonic clock. After a successful claim the next poll is `max(poll_interval, poll_after)` (Beacon slows idle projects down).
 - Network errors, timeouts and 5xx back off exponentially: 30 → 60 → 120 → 240 → 480 → 600 s (one warning per outage).
 - `429` / `503` honour `Retry-After` (seconds or HTTP date, capped at one hour).
-- `401` / `403` / `404` on the claim (wrong or revoked key, unknown project, Beacon without the feature) and `401` / `403` on a result: polling **pauses for one hour** in that process with one warning.
+- `401` / `403` / `404` on the claim (wrong or revoked key, unknown project (a `401` can also mean an unknown project, deliberately, so that nobody can tell whether a project exists), Beacon without the feature) and `401` / `403` on a result: polling **pauses for one hour** in that process with one warning.
 - A result that cannot be posted (network, 5xx, 429) is retried before the next claim (up to 10 attempts, 20 pending results); `404` / `409` on a result (unknown command or claim token, different final result) drop it. A worker stop makes one last attempt.
 - Nothing ever throws into the worker. Logs carry command ids, actions, transports, message ids and codes — never the key, claim tokens or message bodies.
 

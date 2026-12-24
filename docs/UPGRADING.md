@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.30.1](#to-1301)
 - [To 1.30.0](#to-1300)
 - [To 1.29.0](#to-1290)
 - [To 1.28.0](#to-1280)
@@ -110,6 +111,18 @@
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
 
 ## Unreleased
+
+## To 1.30.1
+
+From **1.30.0**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
+
+- `nowo_beacon.usage.token_period: none` is deprecated (a deprecation notice is triggered when it is set) and will be
+  removed in the next minor version. Remove the setting, or set `month` (the default). Tokens then change every UTC
+  month, so a distinct count of people across months is no longer possible.
 
 ## To 1.30.0
 

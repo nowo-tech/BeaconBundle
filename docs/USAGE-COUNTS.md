@@ -53,7 +53,7 @@ made and no request is sent.
 | `usage.enabled` | bool | `false` | Count requests and send the counts. |
 | `usage.people` | bool | `false` | Also count distinct people as tokens. Needs `symfony/security-core` and a key. |
 | `usage.key` | string (env) | `null` | At least 32 bytes with at least 16 distinct bytes, only from `%env()%` (or Symfony secrets). A literal value, `APP_SECRET` or `kernel.secret` is refused when the container is built. It may stay in place with `enabled` or `people` off. |
-| `usage.token_period` | `month` \| `none` | `month` | `month`: the token key is derived per Beacon project and UTC calendar month; `none`: per project only. See [the usage key](#the-usage-key). |
+| `usage.token_period` | `month` \| `none` (deprecated) | `month` | `month`: the token key is derived per Beacon project and UTC calendar month; `none` (deprecated since 1.30.1, removed in the next minor): per project only. See [the usage key](#the-usage-key). |
 | `usage.person_filter` | service id | `null` | A `Nowo\BeaconBundle\Usage\UsagePersonFilterInterface`; `false` = not a person. |
 | `usage.flush_interval` | int, 1–3600 | `300` | Seconds between exports in a persistent process (≤ 1 hour, as Beacon expects). |
 | `usage.min_interval` | int, 1–3600 | `60` | Classic processes: seconds between two exports of the whole host. |
@@ -136,8 +136,8 @@ The **token key** is derived inside the bundle from the usage key; Beacon's cont
 
 | `token_period` | Token key | Effect |
 | --- | --- | --- |
-| `month` (default) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")` (UTC month) | A person's tokens change every month: no link between months. Hour counts, and day and month counts in UTC, stay exact (Beacon merges the hourly sketches inside one UTC month); a week, or a local (non-UTC) day or month across the UTC change of month, counts people active on both sides twice; a distinct count across months is impossible. |
-| `none` | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId)` | Stable tokens per project: cross-month counts, but one person stays linkable across months. |
+| `month` (default) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId . "/" . "YYYY-MM")` (UTC month) | A person's tokens change every month: no link between months. Hour counts, and day and month counts in UTC, stay exact (Beacon merges the hourly sketches inside one UTC month); a local (non-UTC) day or month across the UTC change of month, counts people active on both sides twice; a distinct count across months is impossible. |
+| `none` (**deprecated** since 1.30.1, removed in the next minor) | `HMAC-SHA-256(usage key, "beacon-usage/v1/" . projectId)` | Stable tokens per project: cross-month counts, but one person stays linkable across months, against data minimisation. Setting it triggers a deprecation notice. |
 
 Both are per Beacon project: one usage key reused by several applications or projects never links a person across
 them. The default (`month`) is confirmed by the owner with the release; it is one setting.
@@ -150,7 +150,7 @@ them. The default (`month`) is confirmed by the owner with the release; it is on
   warning per process says why.
 - **What Symfony shows**: `debug:container --env-vars` (dev) shows the key's value like every environment variable;
   the profiler never records the export (it runs at `kernel.terminate`, after the profile was saved).
-- **Rotation**: a new key gives every person a new token, so the people counts of the day (and week, month) of the
+- **Rotation**: a new key gives every person a new token, so the people counts of the day (and month) of the
   change are split and can be up to twice the real number. Rotate when the key may have leaked, ideally at the start
   of a day of low traffic, and keep the old key nowhere.
 
@@ -194,7 +194,7 @@ Always after the response is sent, with a client that never retries and never fo
 | Answer | What happens |
 | --- | --- |
 | `200` (also `"duplicate": true`) | done |
-| `401` | wrong key, or the project's Usage feature is off: what is held is dropped and nothing is sent for one hour |
+| `401` | wrong key, an unknown project (deliberate: Beacon gives no way to tell whether a project exists; the client pauses one hour like for any 401), or the project's Usage feature is off: what is held is dropped and nothing is sent for one hour |
 | `403` | ingest disabled: dropped, paused one hour |
 | `404` / `405` | unknown project, or a Beacon older than 1.219: dropped, paused 24 hours (or until a deploy with another `release` or project directory, or a cleared `cache.app`) |
 | `413`, `422`, `400`, other | the batch is dropped, never retried or split; the status (only) is logged at most once per hour |
@@ -271,11 +271,12 @@ Rules both follow:
 - **Linkability**: the token key is derived per Beacon project, and by default per UTC month (`token_period: month`):
   whoever sees payloads (Beacon, a TLS-terminating proxy) can link one person's routes and hours inside one month of
   one project, not across months or projects. A distinct count across months is then impossible. With
-  `token_period: none` tokens are stable per project and link a person across months.
+  `token_period: none` tokens are stable per project and link a person across months; `none` is deprecated since
+  1.30.1 and will be removed in the next minor.
 - **In Beacon** (D-20261221-76): each token is combined with a key of the project (HMAC-SHA-256, first 64 bits), added
   to a HyperLogLog sketch and discarded; it is not stored, logged or queued. Counts under 5 are shown as "fewer than 5".
   Retention: requests per hour and route 35 days; per day 3 years; people sketches per hour and per route and day 35
-  days, per day 400 days; people per day, week and month (numbers) 3 years; batch ids 3 days. Sketches derived from
+  days, per day 400 days; people per day and month (numbers) 3 years; batch ids 3 days. Sketches derived from
   tokens are personal data for as long as they are kept; treat Beacon as a processor (art. 28).
 - **Rights of the data subject**: a sketch cannot be searched for, or have removed, one person; Beacon holds no token
   to find. Requests for access or erasure therefore concern the application's own data, not the usage counts; Beacon
