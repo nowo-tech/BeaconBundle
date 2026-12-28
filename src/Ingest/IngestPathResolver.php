@@ -112,6 +112,7 @@ final class IngestPathResolver
         $key = $this->key($dsn);
         if (IngestPaths::isRouteMissing($status)) {
             // Self-heal: a target known as versioned that now has no such route is probed again.
+            // @igor-ignore - Server capability per target (no keys, request, user or tenant data), bounded to MAX_ENTRIES; process-wide by design (LO-L4).
             unset($this->known[$key]);
 
             return true;
@@ -170,6 +171,7 @@ final class IngestPathResolver
      */
     private function learn(string $key, bool $versioned): void
     {
+        // @igor-ignore - Server capability per target (no keys, request, user or tenant data), bounded to MAX_ENTRIES; process-wide by design (LO-L4).
         unset($this->known[$key]);
         if (count($this->known) >= self::MAX_ENTRIES) {
             // Oldest first (insertion order); keys are URLs, never integers, so array_slice keeps them.

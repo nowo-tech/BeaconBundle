@@ -277,6 +277,7 @@ final class BeaconCredentialsResolver
                 // Resolved here, inside the guard: building the provider (InstanceSettings, Doctrine, the logger and its
                 // Beacon handler) may itself report through Beacon, which then gets the configuration.
                 $record = $this->provider()->current();
+                // @igor-ignore - Fixed set of warning codes, no request data.
                 unset($this->warned['provider_failed']);
             } catch (Throwable $exception) {
                 $this->warnOnce('provider_failed', 'Beacon credentials provider failed ({exception}); using the configured credentials.', ['exception' => $exception::class]);
