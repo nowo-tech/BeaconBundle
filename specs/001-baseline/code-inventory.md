@@ -1,7 +1,7 @@
 # Code inventory — baseline (100% of production `src/`)
 
-**Last audited:** 2026-12-17 (146/146 re-verified)  
-**Aligned with:** **v1.29.x** (DSN policy and HealthKit probe 1.28, OTLP metrics 1.29; earlier: credentials provider and rotation 1.25, versioned ingest paths 1.23, Messenger / console worker boundaries 1.24, Messenger observability `specs/004`, deploy markers `specs/005`, self-test `specs/006`, Scheduler check-ins `specs/007`, Messenger remote retry `specs/008`, ingest retries `FR-TR-003`)
+**Last audited:** 2026-12-30 (161/161 files of `git ls-files src`)  
+**Aligned with:** **v1.30.x** (usage counts 1.30, [`specs/010-usage-counts`](../010-usage-counts/spec.md); DSN policy and HealthKit probe 1.28, OTLP metrics 1.29; earlier: credentials provider and rotation 1.25, versioned ingest paths 1.23, Messenger / console worker boundaries 1.24, Messenger observability `specs/004`, deploy markers `specs/005`, self-test `specs/006`, Scheduler check-ins `specs/007`, Messenger remote retry `specs/008`, ingest retries `FR-TR-003`)
 
 Every production PHP unit under `src/` is listed. Demos are out of scope.
 
@@ -231,6 +231,26 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 | `src/Metrics/RouteTemplateWarmer.php` | Dumps route name to path template at cache warm-up | FR-MET-005 |
 | `src/DependencyInjection/Compiler/MetricsHttpClientPass.php` | Picks the undecorated `http_client.transport` when `retry_failed` decorates `http_client` | FR-MET-004 |
 
+### Usage counts (1.30) (15)
+
+| Path | Role | FR / notes |
+|------|------|------------|
+| `src/Usage/UsageListener.php` | Counts each main request once: route name, outcome and, with `people` on, the person token | FR-USE-002, FR-USE-003 |
+| `src/Usage/UsagePersonFilterInterface.php` | Host port: whether a signed-in user is a person | FR-USE-003 |
+| `src/DependencyInjection/Compiler/UsageTokenStoragePass.php` | Reads the token from the untracked token storage so counting never marks the session as used | FR-USE-003 |
+| `src/Usage/UsageKey.php` | Keyed person token (HMAC-SHA-256) and spool namespace | FR-USE-004 |
+| `src/Usage/UsageAggregator.php` | Bounded in-process sum per UTC hour and route | FR-USE-005 |
+| `src/Usage/UsageWindow.php` | What the aggregator drains | FR-USE-005 |
+| `src/Usage/UsageBatch.php` | One batch ready to send, with its id and attempts | FR-USE-006, FR-USE-007 |
+| `src/Usage/UsageBatchEncoder.php` | JSON batches, payload version 1 | FR-USE-006 |
+| `src/Usage/UsageExporter.php` | Sends the batches to the Beacon usage ingest | FR-USE-007 |
+| `src/Metrics/PeriodicExporterInterface.php` | Shared flush contract of the metrics and usage exporters | FR-USE-007 |
+| `src/Usage/Spool/UsageSpoolInterface.php` | Shared store port for classic PHP processes | FR-USE-009 |
+| `src/Usage/Spool/ApcuUsageSpool.php` | APCu store | FR-USE-009 |
+| `src/Usage/Spool/FileUsageSpool.php` | File store for hosts without APCu | FR-USE-009 |
+| `src/Usage/Spool/SpoolLines.php` | Text form of the counts in a spool file | FR-USE-009 |
+| `src/Usage/Spool/UsageSpoolFactory.php` | Chooses APCu or files | FR-USE-009 |
+
 ### Translations (1.25, 1.27) (7)
 
 | Path | Role | FR / notes |
@@ -247,9 +267,9 @@ Every production PHP unit under `src/` is listed. Demos are out of scope.
 
 | Metric | Value |
 |--------|-------|
-| PHP production files (`find src -name '*.php' \| wc -l`) | 138 |
+| PHP production files (`git ls-files 'src/*.php' \| wc -l`) | 153 |
 | Other production files (`services.yaml` + 7 translation catalogues) | 8 |
-| **Total production sources** (`find src -type f \| wc -l`) | **146** |
-| Rows mapped in this inventory | **146** |
+| **Total production sources** (`git ls-files src \| wc -l`) | **161** |
+| Rows mapped in this inventory | **161** |
 | Unmapped files | 0 (no placeholder IDs) |
 | Success criteria in `spec.md` | SC-001 … SC-007 |
