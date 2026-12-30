@@ -7,6 +7,7 @@
 - [YAML reference](#yaml-reference)
 - [Credentials provider and rotation (1.25+)](#credentials-provider-and-rotation-125)
 - [DSN policy (1.28+)](#dsn-policy-128)
+- [Runtime settings (REQ-RUNTIME-004)](#runtime-settings-req-runtime-004)
 - [Metrics exporter (1.29+)](#metrics-exporter-129)
   - [Built-in instruments](#built-in-instruments)
   - [Application metrics](#application-metrics)
@@ -354,6 +355,67 @@ when@test:
 # deploy / CI, after cache:warmup: exits 1 when a value is missing or malformed and the policy says fail
 php bin/console nowo:beacon:test --check-only --env=prod
 ```
+
+## Runtime settings (REQ-RUNTIME-004)
+
+**Two settings can come from the database: `dsn` and `messenger.remote_retry.worker_key`.** They go through
+`BeaconCredentialsProviderInterface` (off by default): your own service in `credentials_provider`, or the encrypted
+InstanceSettings section with `instance_settings_bridge`. The configured value stays the fallback. See
+[Credentials provider and rotation](#credentials-provider-and-rotation-125).
+
+Every other setting is env-only. The bundle has to report errors also when the database fails and before it is
+available, so its behaviour cannot depend on a database read.
+
+| Key | Type | Default | Secret | Env-only | Why |
+| --- | --- | --- | --- | --- | --- |
+| `dsn` | string | `''` (no reporting) | **yes** | no | credential of an external service; read through the port at runtime, only for an origin in `credentials_allowed_origins` or the origin of the configured `dsn` |
+| `messenger.remote_retry.worker_key` | string | `%env(default::BEACON_WORKER_KEY)%` | **yes** | no | credential of an external service; read through the port at runtime |
+| `enabled` | bool | `true` | no | yes | compile-time wiring: whether the bundle reports at all |
+| `dsn_policy.on_missing`, `.on_invalid` | enum | `ignore` / `warn` | no | yes | what a missing or malformed credential does; it applies before and without the database |
+| `credentials_provider`, `instance_settings_bridge` | string\|null / bool | `null` / `false` | no | yes | compile-time wiring: which service serves the credentials |
+| `credentials_allowed_origins` | list | `[]` | no | yes | **security control**: the only origins a stored DSN may send data to |
+| `credentials_cache_ttl` | int (0–3600, s) | `60` | no | yes | argument of the credentials reader, needed before the first database read |
+| `environment`, `release`, `server_name` | string / string\|null / string\|null | `%kernel.environment%` / `null` / `null` (host name) | no | yes | they describe the deployment, not a choice of an administrator |
+| `verify_peer` | bool | `true` | no | yes | **security control**: TLS certificate check |
+| `timeout` | float (≥ 0.1, s) | `5.0` | no | yes | time limit of a send |
+| `ingest_paths` | enum | `auto` | no | yes | which paths of the server are called; needed for the first report |
+| `transport.mode` | enum | `sync` | no | yes | compile-time wiring: which transport is built |
+| `transport.retry.max_retries`, `.delay_ms`, `.multiplier`, `.max_delay_ms`, `.jitter`, `.status_codes` | int (0–10) / int (≥ 0) / float (≥ 1) / int (≥ 0) / float (0–1) / list of int (500–599) | `2` / `500` / `2.0` / `5000` / `0.1` / `[500, 502, 503, 504]` | no | yes | limits of the retries |
+| `register_error_listener`, `register_console_listener`, `register_messenger_listener`, `register_fatal_handler`, `register_php_warning_handler` | bool | `true` | no | yes | compile-time wiring: which listeners and handlers exist |
+| `ignore_exceptions`, `ignore_http_client_errors`, `ignore_paths` | list / bool / list | `[]` / `false` / `IgnoredRequestPath::DEFAULTS` | no | yes | which errors are reported; it must work while the database fails |
+| `php_warning_handler.continue`, `.capture_silenced`, `.levels` | bool / bool / list | `true` / `false` / `[]` (warnings and notices) | no | yes | arguments of the PHP error handler, which runs before the database is available |
+| `include_scheduler_context` | bool | `true` | no | yes | content of a failure report; it must work while the database fails |
+| `messenger.transactions`, `.transaction_sample_rate` | bool / float (0–1) | `false` / `1.0` | no | yes | whether the listener exists, and how much it sends |
+| `messenger.report_retries`, `.report_recovered`, `.retry_sample_rate` | bool / bool / float (0–1) | `false` / `false` / `1.0` | no | yes | whether the listener exists, and how much it sends |
+| `messenger.worker_memory_warning_ratio` | float\|null (0.05–1) | `null` (off) | no | yes | threshold of the worker memory warning |
+| `messenger.ignore_message_classes`, `.failure_transports` | list | `[]` / `['failed']` | no | yes | class names and transport names of the application; they change with its code |
+| `messenger.trace_middleware.enabled`, `.buses` | bool / list (at least one) | `true` / `['messenger.bus.default']` | no | yes | compile-time wiring: the middleware of each bus |
+| `messenger.remote_retry.enabled`, `.poll_in_workers` | bool | `false` / `true` | no | yes | **security control** and compile-time wiring: whether the application accepts remote commands |
+| `messenger.remote_retry.allowed_actions`, `.failure_transports` | list | `[retry, discard]` / `[]` (the list of `messenger.failure_transports`) | no | yes | **security control**: what a remote command may do, and where |
+| `messenger.remote_retry.poll_interval` | int (10–600, s) | `30` | no | yes | rate limit of the polls |
+| `scheduler.check_ins.enabled` | bool | `false` | no | yes | compile-time wiring: whether the listener exists |
+| `scheduler.check_ins.max_runtime`, `.ignore`, `.descriptions` | map (int 1–604800, s) / list / map | `{}` / `[]` / `{}` | no | yes | message classes and command names of the application; they change with its code |
+| `scheduler.check_ins.catalog_refresh_hours` | int (1–168, h) | `24` | no | yes | rate limit of the catalog |
+| `auto_http_transaction`, `http_transaction_sample_rate`, `ignore_routes` | bool / float (0–1) / list | `false` / `1.0` / `[]` | no | yes | read for every request; it must work while the database fails |
+| `before_send` | string\|null | `null` | no | yes | compile-time wiring: service id |
+| `instrumentation.doctrine`, `.http_client` | bool | `false` | no | yes | compile-time wiring: the Doctrine middleware and the HTTP client decorator |
+| `monolog_handler.enabled`, `.level`, `.ignore_exceptions`, `.ignore_http_client_errors` | bool / string / list / bool | `false` / `error` / `[]` / `true` | no | yes | compile-time wiring: the log handler and its arguments |
+| `self_test.http.enabled`, `.path`, `.roles` | bool / string / list | `false` / `/_beacon/self-test` / `['ROLE_ADMIN']` | no | yes | **security control** and compile-time wiring: whether the route exists and who may call it |
+| `send.environment`, `.release`, `.server_name`, `.stacktrace`, `.request`, `.runtime`, `.framework`, `.os` | bool | `true` | no | yes | **security control**: which data leaves the application |
+| `send.user`, `.client`, `.stack_vars` | bool | `false` | no | yes | **security control**: personal data stays out unless the deployment allows it |
+| `metrics.enabled`, `.process` | bool / enum | `false` / `auto` | no | yes | compile-time wiring: whether the exporter exists and when it exports |
+| `metrics.instruments.http_server`, `.messenger`, `.doctrine`, `.process_memory`, `.scheduler` | bool | `true` | no | yes | compile-time wiring: which instruments exist |
+| `metrics.attributes` | list | `[]` | no | yes | **security control**: the only attribute names that may leave the application |
+| `metrics.flush_interval`, `.timeout`, `.max_series` | int (1–3600, s) / float (≥ 0.1, s) / int (1–10000) | `60` / `2.0` / `500` | no | yes | rate, time and memory limits |
+| `usage.enabled`, `.people` | bool | `false` | no | yes | **security control**: whether requests, and people as tokens, are counted |
+| `usage.key` | string\|null | `null` | **yes** | yes | signing key of this system: it makes the tokens that stand for people |
+| `usage.token_period` | enum | `month` | no | yes | **security control**: how long two tokens of one person can be linked |
+| `usage.person_filter` | string\|null | `null` | no | yes | compile-time wiring: service id |
+| `usage.shared_store`, `.spool_dir`, `.process` | enum / string / enum | `auto` / `%kernel.cache_dir%/nowo_beacon_usage` / `auto` | no | yes | compile-time wiring: where the counts are kept, and when they are sent |
+| `usage.flush_interval`, `.min_interval`, `.timeout`, `.max_routes`, `.max_people` | int (1–3600, s) / int (1–3600, s) / float (0.1–5, s) / int (1–2000) / int (0–20000) | `300` / `60` / `1.0` / `2000` / `20000` | no | yes | rate, time and memory limits |
+
+The previous DSN and the previous worker key of a rotation, with their expiry, come only from the credentials provider;
+they have no configuration key.
 
 ## Metrics exporter (1.29+)
 
