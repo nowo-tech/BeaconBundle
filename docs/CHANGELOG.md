@@ -697,7 +697,7 @@ Fix: no container kept per kernel boot — one process-wide fatal / warning hook
 
 ## [1.17.1] - 2026-10-22
 
-Wave-2 REQ compliance: pinned CI matrix with PHPStan and Igor, full release-check chain, demo login CSRF through the form type. See [UPGRADING](UPGRADING.md#to-1171).
+Wave-2 REQ compliance: pinned CI matrix with PHPStan and Igor, full release-check chain, demo login CSRF through the form type. See [UPGRADING](UPGRADING.md).
 
 ### Changed
 

@@ -197,7 +197,7 @@ When you change **product behavior**:
 find src -type f | wc -l
 ```
 
-The **Total production sources** row in `code-inventory.md` must match this count. BeaconBundle's baseline inventory covers **97/97** files (96 PHP + `services.yaml`) — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
+The **Total production sources** row in `code-inventory.md` must match this count. BeaconBundle's baseline inventory covers **161/161** files (153 PHP + `services.yaml` + 7 translation catalogues) — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
 
 ---
 
