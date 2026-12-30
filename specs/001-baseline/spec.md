@@ -162,11 +162,36 @@ Integrator-facing docs (all **English**): [`README.md`](../../README.md), [`docs
 | FR-MET-004 | Export is OTLP/HTTP protobuf (delta temporality) with the Envelope auth header and TLS settings; the exporter never retries (undecorated HTTP client) and never throws into the host |
 | FR-MET-005 | Built-in instruments (HTTP duration, query count, Messenger and Scheduler metrics) use bounded attributes: route template, standard method, status class, message class; no request data or SQL text |
 
+### Usage counts (1.30)
+
+Defined in [`specs/010-usage-counts`](../010-usage-counts/spec.md); operator guide in [`docs/USAGE-COUNTS.md`](../../docs/USAGE-COUNTS.md).
+
+| ID | Requirement |
+|----|-------------|
+| FR-USE-001 | `nowo_beacon.usage` configuration, everything off by default |
+| FR-USE-002 | `UsageListener` counts main requests by route name (never a path) |
+| FR-USE-003 | A person is an authenticated user with a 1xx to 3xx answer, not impersonated, not pending a second factor and not refused by the host port |
+| FR-USE-004 | People are sent as a keyed HMAC token; the key comes from the environment and the identifier is not kept |
+| FR-USE-005 | Bounded aggregation per UTC hour |
+| FR-USE-006 | Versioned JSON batches within the size and age limits |
+| FR-USE-007 | Export with retry and pause rules, never throwing into the host |
+| FR-USE-008 | Documentation of what is sent and how to turn it off |
+| FR-USE-009 | Classic PHP processes share counts through APCu or a locked file spool |
+
+### Requirements defined in feature specs
+
+| IDs | Spec |
+|-----|------|
+| FR-CMD-001..007 | [`specs/003-connection-test-command`](../003-connection-test-command/spec.md) |
+| FR-SCI-001..009 | [`specs/007-scheduler-check-ins`](../007-scheduler-check-ins/spec.md) |
+| FR-MRR-001..008 | [`specs/008-messenger-remote-retry`](../008-messenger-remote-retry/spec.md) |
+| FR-SDK-001..006 | [`specs/009-beacon-php-core`](../009-beacon-php-core/spec.md) |
+
 ## Success criteria
 
 | ID | Criterion |
 |----|-----------|
-| SC-001 | Every production file under `src/` is mapped in [`code-inventory.md`](code-inventory.md): **146/146** (138 PHP + `services.yaml` + 7 translation catalogues), no placeholder IDs |
+| SC-001 | Every production file under `src/` is mapped in [`code-inventory.md`](code-inventory.md): **161/161** (153 PHP + `services.yaml` + 7 translation catalogues), no placeholder IDs |
 | SC-002 | PHPUnit line coverage of `src/` is **100%** (`make test-coverage-100`) on the CI matrix (PHP 8.2–8.5 × Symfony 7.4 / 8.x) |
 | SC-003 | PHPStan, PHP-CS-Fixer, Rector (dry run) and Igor report no errors |
 | SC-004 | Envelope shapes match the golden fixtures in `tests/Contract/fixtures/envelope/` (`make check-envelope-goldens` against Symfony Beacon) |
