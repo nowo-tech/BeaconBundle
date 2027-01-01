@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.31.1](#to-1311)
 - [To 1.31.0](#to-1310)
 - [To 1.30.1](#to-1301)
 - [To 1.30.0](#to-1300)
@@ -112,6 +113,14 @@
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
 
 ## Unreleased
+
+## To 1.31.1
+
+From **1.31.0**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
 
 No configuration change is required. The pause of the Envelopes (`transport.pause`) behaves
 differently:
