@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[1.31.0] - 2027-01-01](#1310---2027-01-01)
 - [[1.30.1] - 2026-12-23](#1301---2026-12-23)
 - [[1.30.0] - 2026-12-21](#1300---2026-12-21)
 - [[1.29.0] - 2026-12-15](#1290---2026-12-15)
@@ -91,6 +92,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.31.0] - 2027-01-01
+
 ### Added
 
 - `nowo_beacon.transport.pause` (**on by default**; `pause: false` turns it off): while Beacon cannot take requests
@@ -138,7 +141,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cannot loop through `monolog_handler`.
 - `server_name` unset: the host name is read when the process runs, not when the container is compiled. An image built
   on another machine reported the name of the builder in events, metrics (`host.name`), remote Messenger commands and
-  `nowo:beacon:test`. The parameter `nowo.beacon.server_name` still exists (see [UPGRADING.md](UPGRADING.md#unreleased)).
+  `nowo:beacon:test`. The parameter `nowo.beacon.server_name` still exists (see [UPGRADING.md](UPGRADING.md#to-1310)).
 - Metrics and usage exports: a console command that runs inside a permanent process (started by a Messenger message or
   inside a FrankenPHP worker) respects `flush_interval` instead of exporting each time it ends.
 
@@ -1360,7 +1363,7 @@ Improve test coverage for trace, fatal, and console code paths (REQ-TEST-003).
 - Expanded documentation set for installation, configuration, usage, release, security, performance, Engram, and Spec Kit workflows.
 - Demo routes covering message capture, manual exception capture, listener-triggered exceptions, ignored exceptions, fingerprints, and runtime status.
 
-[Unreleased]: https://github.com/nowo-tech/BeaconBundle/compare/v1.30.1...HEAD
+[Unreleased]: https://github.com/nowo-tech/BeaconBundle/compare/v1.31.0...HEAD
 [1.13.1]: https://github.com/nowo-tech/BeaconBundle/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/nowo-tech/BeaconBundle/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nowo-tech/BeaconBundle/compare/v1.11.1...v1.12.0
