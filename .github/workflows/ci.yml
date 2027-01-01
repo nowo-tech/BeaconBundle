@@ -249,7 +249,7 @@ jobs:
           PACKAGES=$(jq -r '(.require + ."require-dev") | keys[] | select(startswith("symfony/")) | . + ":7.4.*"' composer.json)
           composer require $PACKAGES --no-interaction --no-update
           composer update --prefer-lowest --prefer-stable --with-all-dependencies --no-interaction --prefer-dist --no-progress
-          composer show doctrine/dbal phpunit/phpunit | grep -E '^(name|versions)'
+          for p in doctrine/dbal phpunit/phpunit; do composer show "$p" | grep -E '^(name|versions)'; done
 
       - name: Run tests
         env:
