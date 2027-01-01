@@ -9,7 +9,7 @@ namespace Nowo\BeaconBundle\SelfTest;
  */
 final readonly class SelfTestResult
 {
-    /** The event was built and handed to the transport. */
+    /** Beacon accepted the event. */
     public const DELIVERY_SENT = 'sent';
 
     /** The PHP warning went through the bundle warning handler (no event id is returned synchronously). */
@@ -20,6 +20,18 @@ final readonly class SelfTestResult
 
     /** The failing message was handled synchronously; the failure was captured inline. */
     public const DELIVERY_INLINE = 'inline';
+
+    /** The client returned no event id: `before_send` dropped the event, or it could not be built or handed over. */
+    public const DELIVERY_DROPPED = 'dropped';
+
+    /** Beacon refused the event or did not answer. */
+    public const DELIVERY_NOT_ACCEPTED = 'not_accepted';
+
+    /** `transport.mode: messenger`: the event is in the queue and a worker sends it. */
+    public const DELIVERY_ENVELOPE_QUEUED = 'envelope_queued';
+
+    /** A Beacon client of the host application took the event and does not report the answer of Beacon. */
+    public const DELIVERY_NOT_CONFIRMED = 'not_confirmed';
 
     public function __construct(
         public string $kind,

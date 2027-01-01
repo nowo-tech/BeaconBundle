@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Tests\Unit\Metrics;
 
 use ArrayObject;
+use Closure;
 use DateTimeImmutable;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Ingest\IngestPathResolver;
@@ -15,6 +16,7 @@ use Nowo\BeaconBundle\Metrics\MetricPoint;
 use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\MetricsExporter;
 use Nowo\BeaconBundle\Metrics\MetricsFlushListener;
+use Nowo\BeaconBundle\Metrics\PeriodicExporterInterface;
 use Nowo\BeaconBundle\Metrics\QueryCounter;
 use Nowo\BeaconBundle\Metrics\RouteTemplateWarmer;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -39,6 +41,7 @@ use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Event\WorkerMessageFailedEvent;
 use Symfony\Component\Messenger\Event\WorkerMessageHandledEvent;
 use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
+use Symfony\Component\Messenger\Event\WorkerStartedEvent;
 use Symfony\Component\Messenger\Message\RedispatchMessage;
 use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouteCollection;
@@ -49,7 +52,10 @@ use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
 
 use function bin2hex;
 use function chmod;
+use function count;
 use function file_put_contents;
+use function getenv;
+use function putenv;
 use function random_bytes;
 use function sys_get_temp_dir;
 use function unlink;
@@ -315,7 +321,7 @@ final class MetricsListenersTest extends TestCase
     /**
      * @return array{0: MetricsExporter, 1: ArrayObject<int, string>}
      */
-    private function exporter(): array
+    private function exporter(int $interval = 0): array
     {
         /** @var ArrayObject<int, string> $urls */
         $urls   = new ArrayObject();
@@ -327,7 +333,7 @@ final class MetricsListenersTest extends TestCase
 
         $aggregator = new MetricAggregator();
         $aggregator->counter('x', 1.0, [], true);
-        $exporter = new MetricsExporter($aggregator, new MetricsDsnSource(new BeaconDsnParser(), 'https://k:s@beacon.example.test/1'), $client, new IngestPathResolver('versioned'), [], 0, false);
+        $exporter = new MetricsExporter($aggregator, new MetricsDsnSource(new BeaconDsnParser(), 'https://k:s@beacon.example.test/1'), $client, new IngestPathResolver('versioned'), [], $interval, false);
 
         return [$exporter, $urls];
     }
@@ -358,26 +364,26 @@ final class MetricsListenersTest extends TestCase
         self::assertCount(1, $armed);
     }
 
-    public function testAutoDetectsAFrankenPhpWorkerThroughTheEnvironment(): void
+    public function testAutoWithNeitherSignalIsClassic(): void
     {
-        [$exporter, $urls] = $this->exporter();
-        $listener          = new MetricsFlushListener($exporter, 'auto', null, static function (callable $callback): void {
+        self::withWorkerSignals(false, false, function (): void {
+            self::assertSame(1, $this->exportsAfterOneTerminate(), 'classic: exports at terminate');
         });
+    }
 
-        unset($_SERVER['FRANKENPHP_WORKER']);
-        $listener->onKernelTerminate();
-        self::assertCount(1, $urls, 'classic when no worker is detected');
+    public function testAutoWithOnlyTheServerVariableIsPersistent(): void
+    {
+        self::withWorkerSignals(true, false, function (): void {
+            self::assertSame(0, $this->exportsAfterOneTerminate(), 'persistent: not due yet');
+        });
+    }
 
-        $_SERVER['FRANKENPHP_WORKER'] = '1';
-        try {
-            [$exporter2, $urls2] = $this->exporter();
-            $listener2           = new MetricsFlushListener($exporter2, 'auto', null, static function (callable $callback): void {
-            });
-            $listener2->onKernelTerminate();
-            self::assertCount(1, $urls2);
-        } finally {
-            unset($_SERVER['FRANKENPHP_WORKER']);
-        }
+    public function testAutoWithOnlyTheEnvironmentVariableIsPersistent(): void
+    {
+        // As inside the request handler of a FrankenPHP 1.14 worker.
+        self::withWorkerSignals(false, true, function (): void {
+            self::assertSame(0, $this->exportsAfterOneTerminate(), 'persistent: not due yet');
+        });
     }
 
     public function testAutoUsesTheInjectedDetector(): void
@@ -411,6 +417,47 @@ final class MetricsListenersTest extends TestCase
         $consumer->onConsoleTerminate(new ConsoleTerminateEvent(new Command('messenger:consume'), new ArrayInput([]), new NullOutput(), 0));
     }
 
+    public function testCommandsInsideAPermanentProcessRespectTheInterval(): void
+    {
+        $armed    = 0;
+        $register = static function (callable $callback) use (&$armed): void {
+            ++$armed;
+        };
+        $end = static fn (): ConsoleTerminateEvent => new ConsoleTerminateEvent(new Command('app:import'), new ArrayInput([]), new NullOutput(), 0);
+
+        // A command started from a message (RunCommandMessage), first message included; whatever `process` says.
+        [$exporter, $urls] = $this->exporter(60);
+        $worker            = new MetricsFlushListener($exporter, 'classic', null, $register);
+        $worker->onWorkerStarted();
+        $worker->onConsoleTerminate($end());
+        $worker->onConsoleTerminate($end());
+        self::assertCount(0, $urls);
+        self::assertSame(1, $armed, 'the shutdown hook sends the rest');
+        $worker->onWorkerStopped();
+        self::assertCount(1, $urls, 'nothing is lost at the end');
+
+        // A command run inside a FrankenPHP worker.
+        [$exporter2, $urls2] = $this->exporter(60);
+        (new MetricsFlushListener($exporter2, 'auto', static fn (): bool => true, $register))->onConsoleTerminate($end());
+        self::assertCount(0, $urls2);
+        self::assertSame(2, $armed); // @phpstan-ignore staticMethod.impossibleType (set by a closure)
+        $exporter2->shutdown();
+        self::assertCount(1, $urls2);
+    }
+
+    public function testTheWorkerFlagEndsWithTheWorkerAndClassicCommandsStillExportAtOnce(): void
+    {
+        self::assertArrayHasKey(WorkerStartedEvent::class, MetricsFlushListener::getSubscribedEvents());
+
+        $exporter = $this->createMock(PeriodicExporterInterface::class);
+        $exporter->expects(self::exactly(2))->method('flush');
+        $exporter->expects(self::never())->method('flushIfDue');
+        $listener = new MetricsFlushListener($exporter, 'classic');
+        $listener->onWorkerStarted();
+        $listener->onWorkerStopped();
+        $listener->onConsoleTerminate(new ConsoleTerminateEvent(new Command('app:import'), new ArrayInput([]), new NullOutput(), 0));
+    }
+
     public function testWorkerEventsExportByIntervalAndAtStop(): void
     {
         [$exporter, $urls] = $this->exporter();
@@ -434,5 +481,43 @@ final class MetricsListenersTest extends TestCase
         $listener->onWorkerRunning();
 
         self::assertFalse($exporter->armShutdown(), 'armed by the listener, PHP will call shutdown() at the end of the process');
+    }
+
+    private function exportsAfterOneTerminate(): int
+    {
+        // One interval of 60 s: a persistent process is not due yet, a classic one exports at terminate.
+        [$exporter, $urls] = $this->exporter(60);
+        $listener          = new MetricsFlushListener($exporter, 'auto', null, static function (callable $callback): void {
+        });
+        $listener->onKernelTerminate();
+
+        return count($urls);
+    }
+
+    /**
+     * @param Closure(): void $test
+     */
+    private static function withWorkerSignals(bool $server, bool $env, Closure $test): void
+    {
+        $savedServer = $_SERVER['FRANKENPHP_WORKER'] ?? null;
+        $savedEnv    = getenv('FRANKENPHP_WORKER');
+        unset($_SERVER['FRANKENPHP_WORKER']);
+        putenv('FRANKENPHP_WORKER'); // @phpstan-ignore frankenphp.classic.noPutenv (the test sets and restores the signal of a FrankenPHP worker)
+        if ($server) {
+            $_SERVER['FRANKENPHP_WORKER'] = '1';
+        }
+        if ($env) {
+            putenv('FRANKENPHP_WORKER=1'); // @phpstan-ignore frankenphp.classic.noPutenv (the test sets and restores the signal of a FrankenPHP worker)
+        }
+
+        try {
+            $test();
+        } finally {
+            unset($_SERVER['FRANKENPHP_WORKER']);
+            if ($savedServer !== null) {
+                $_SERVER['FRANKENPHP_WORKER'] = $savedServer;
+            }
+            putenv($savedEnv === false ? 'FRANKENPHP_WORKER' : 'FRANKENPHP_WORKER=' . $savedEnv); // @phpstan-ignore frankenphp.classic.noPutenv (the test sets and restores the signal of a FrankenPHP worker)
+        }
     }
 }

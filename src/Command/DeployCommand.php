@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Command;
 
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
+use Nowo\BeaconBundle\Client\Delivery;
 use Nowo\BeaconBundle\Client\DeployCapableInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -61,17 +62,17 @@ final class DeployCommand extends Command
             return Command::SUCCESS;
         }
 
-        $eventId = $this->client->captureDeploy([
+        $deploy = [
             'release'     => $release,
             'environment' => $this->option($input, 'environment') ?? $this->nonEmpty($this->defaultEnvironment),
             'commit'      => $this->option($input, 'commit'),
             'url'         => $this->option($input, 'url'),
             'name'        => $this->option($input, 'name'),
-        ]);
+        ];
+        // An explicit order, sent once: a pause does not stop it.
+        $delivery = Delivery::of($this->client, static fn (DeployCapableInterface $client): ?string => $client->captureDeploy($deploy), true);
 
-        $io->success('Deploy of ' . $release . ' sent' . ($eventId !== null ? ' (event ' . $eventId . ').' : '.'));
-
-        return Command::SUCCESS;
+        return DeliveryOutput::report($io, 'Deploy of ' . $release, $delivery);
     }
 
     private function option(InputInterface $input, string $name): ?string

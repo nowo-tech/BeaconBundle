@@ -7,10 +7,8 @@ namespace Nowo\BeaconBundle\Metrics;
 use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Connection as DriverConnection;
 use Doctrine\DBAL\Driver\Middleware;
-use Doctrine\DBAL\Driver\Middleware\AbstractConnectionMiddleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
-use Doctrine\DBAL\Driver\Result;
-use Doctrine\DBAL\Driver\Statement;
+use Nowo\BeaconBundle\Instrumentation\DbalCompat;
 use SensitiveParameter;
 
 /**
@@ -48,38 +46,10 @@ final class CountingDriver extends AbstractDriverMiddleware
         #[SensitiveParameter]
         array $params,
     ): DriverConnection {
-        return new CountingConnection(parent::connect($params), $this->counter);
-    }
-}
+        $connection = parent::connect($params);
 
-/**
- * @internal
- */
-final class CountingConnection extends AbstractConnectionMiddleware
-{
-    public function __construct(DriverConnection $connection, private readonly QueryCounter $counter)
-    {
-        parent::__construct($connection);
-    }
+        $class = DbalCompat::execReturnsOnlyInt() ? Dbal3CountingConnection::class : Dbal4CountingConnection::class;
 
-    public function query(string $sql): Result
-    {
-        $this->counter->increment();
-
-        return parent::query($sql);
-    }
-
-    public function exec(string $sql): int|string
-    {
-        $this->counter->increment();
-
-        return parent::exec($sql);
-    }
-
-    public function prepare(string $sql): Statement
-    {
-        $this->counter->increment();
-
-        return parent::prepare($sql);
+        return new $class($connection, $this->counter);
     }
 }

@@ -9,6 +9,7 @@ use Nowo\BeaconBundle\DependencyInjection\Configuration;
 use Nowo\BeaconBundle\DependencyInjection\NowoBeaconExtension;
 use Nowo\BeaconBundle\Metrics\BeaconMetrics;
 use Nowo\BeaconBundle\Metrics\DoctrineQueryCountMiddleware;
+use Nowo\BeaconBundle\Metrics\FirstFlushDelay;
 use Nowo\BeaconBundle\Metrics\HttpMetricsListener;
 use Nowo\BeaconBundle\Metrics\MessengerMetricsListener;
 use Nowo\BeaconBundle\Metrics\MetricAggregator;
@@ -39,6 +40,7 @@ final class MetricsConfigurationTest extends TestCase
 
         self::assertFalse($metrics['enabled']);
         self::assertSame(60, $metrics['flush_interval']);
+        self::assertNull($metrics['backoff'], 'one flush_interval, as before 1.31');
         self::assertSame(500, $metrics['max_series']);
         self::assertSame(2.0, $metrics['timeout']);
         self::assertSame([], $metrics['attributes'], 'no free-form attribute is accepted until the host lists it');
@@ -96,6 +98,20 @@ final class MetricsConfigurationTest extends TestCase
         self::assertTrue($container->getDefinition(QueryCounter::class)->hasTag('kernel.reset'));
         self::assertTrue($container->getDefinition(DoctrineQueryCountMiddleware::class)->hasTag('doctrine.middleware'));
         self::assertTrue($container->getDefinition(MessengerMetricsListener::class)->hasTag('kernel.reset'));
+    }
+
+    public function testBackoffAndFirstDelayReachTheExporter(): void
+    {
+        $exporter = $this->load(['enabled' => true])->getDefinition(MetricsExporter::class);
+        self::assertNull($exporter->getArgument('$backoff'));
+        self::assertEquals(new Reference(FirstFlushDelay::class), $exporter->getArgument('$firstDelay'));
+
+        $container = $this->load(['enabled' => true, 'backoff' => 300]);
+        self::assertSame(300, $container->getDefinition(MetricsExporter::class)->getArgument('$backoff'));
+        self::assertTrue($container->hasDefinition(FirstFlushDelay::class));
+
+        $this->expectException(InvalidConfigurationException::class);
+        $this->load(['enabled' => true, 'backoff' => 0]);
     }
 
     public function testAsyncModesUseTheAsyncClientAndInstrumentsCanBeSwitchedOff(): void

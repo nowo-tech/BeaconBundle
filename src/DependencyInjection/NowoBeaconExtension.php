@@ -34,6 +34,7 @@ use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\DsnPolicyChecker;
 use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
+use Nowo\BeaconBundle\Envelope\EnvelopePause;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\Envelope\IngestHttpClientFactory;
@@ -64,6 +65,7 @@ use Nowo\BeaconBundle\Messenger\RemoteRetry\RemoteRetryCredentials;
 use Nowo\BeaconBundle\Messenger\RemoteRetry\WorkerKey;
 use Nowo\BeaconBundle\Metrics\BeaconMetrics;
 use Nowo\BeaconBundle\Metrics\DoctrineQueryCountMiddleware;
+use Nowo\BeaconBundle\Metrics\FirstFlushDelay;
 use Nowo\BeaconBundle\Metrics\HttpMetricsListener;
 use Nowo\BeaconBundle\Metrics\MessengerMetricsListener;
 use Nowo\BeaconBundle\Metrics\MetricAggregator;
@@ -181,10 +183,16 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
         $dsn         = is_string($config['dsn'] ?? null) ? trim($config['dsn']) : '';
         $enabledFlag = (bool) $config['enabled'];
-        $serverName  = is_string($config['server_name'] ?? null) && $config['server_name'] !== ''
-            ? $config['server_name']
-            : (gethostname() ?: 'unknown');
-        $send = $config['send'] ?? [];
+        $serverName  = is_string($config['server_name'] ?? null) ? $config['server_name'] : '';
+        $send        = $config['send'] ?? [];
+        if ($serverName === '') {
+            // Read at runtime: the container may have been compiled on another machine (an image built by CI).
+            $serverName = HostNameEnvVarProcessor::PLACEHOLDER;
+            $hostName   = new Definition(HostNameEnvVarProcessor::class);
+            $hostName->addTag('container.env_var_processor');
+            $hostName->setPublic(false);
+            $container->setDefinition(HostNameEnvVarProcessor::class, $hostName);
+        }
 
         // Literal DSNs contain "://"; env placeholders / %env(...)% do not.
         $isLiteralDsn = str_contains($dsn, '://');
@@ -233,6 +241,8 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             is_string($config['release'] ?? null) ? $config['release'] : null,
             $serverName,
             $hasProvider,
+            // The pause is only registered with the reporting services below.
+            $reporting && (bool) $config['transport']['pause']['enabled'],
         );
 
         $this->registerMessengerReportCommand($container, $config['messenger']['failure_transports'] ?? ['failed']);
@@ -273,6 +283,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         if (!$reporting) {
             $this->registerNullClient($container);
             $this->registerMetrics($container, $config, false, $hasProvider, $serverName, $transportMode);
+            $this->registerMonologHandler($container, $config);
 
             return;
         }
@@ -283,8 +294,10 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $container->setParameter('nowo.beacon.enabled', true);
         }
 
-        $retry        = $config['transport']['retry'];
-        $ingestClient = new Definition(HttpClientInterface::class, [
+        $pause = $this->registerEnvelopePause($container, $config);
+
+        $retry          = $config['transport']['retry'];
+        $retryArguments = [
             new Reference('http_client'),
             (int) $retry['max_retries'],
             (int) $retry['delay_ms'],
@@ -292,13 +305,15 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             (int) $retry['max_delay_ms'],
             (float) $retry['jitter'],
             array_values(array_map('intval', $retry['status_codes'])),
-        ]);
+        ];
+        // With the pause (1.31) a background send does not wait for a long Retry-After either: it starts the pause.
+        $ingestClient = new Definition(HttpClientInterface::class, $pause instanceof Reference ? [...$retryArguments, true] : $retryArguments);
         $ingestClient->setFactory([IngestHttpClientFactory::class, 'create']);
         $ingestClient->setPublic(false);
         $container->setDefinition('nowo.beacon.ingest_http_client', $ingestClient);
 
         // Synchronous sends: same retries, but a Retry-After above max_delay_ms ends them (REQ-RUNTIME-001).
-        $syncIngestClient = new Definition(HttpClientInterface::class, [...$ingestClient->getArguments(), true]);
+        $syncIngestClient = new Definition(HttpClientInterface::class, [...$retryArguments, true]);
         $syncIngestClient->setFactory([IngestHttpClientFactory::class, 'create']);
         $syncIngestClient->setPublic(false);
         $container->setDefinition('nowo.beacon.ingest_http_client.sync', $syncIngestClient);
@@ -322,6 +337,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$syncHttpClient'      => new Reference('nowo.beacon.ingest_http_client.sync'),
             '$ingestPaths'         => new Reference(IngestPathResolver::class),
             '$dsnPolicy'           => new Reference(DsnPolicyReporter::class),
+            ...($pause instanceof Reference ? ['$pause' => $pause] : []),
         ]);
         $factory->setAutowired(false);
         $factory->setPublic(false);
@@ -379,6 +395,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
             $handler = new Definition(SendBeaconEnvelopeMessageHandler::class, [
                 '$transport' => new Reference('nowo.beacon.sync_transport'),
+                ...($pause instanceof Reference ? ['$pause' => $pause] : []),
             ]);
             $handler->addTag('messenger.message_handler');
             $handler->setPublic(false);
@@ -490,6 +507,17 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
 
         $this->registerInstrumentation($container, $config);
 
+        $this->registerMonologHandler($container, $config);
+    }
+
+    /**
+     * Registers the Monolog handler that prepend() names in the `nowo_beacon` handler, on whichever client
+     * is wired: without reporting that is the null client, so the handler is a no-op but the host still compiles.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function registerMonologHandler(ContainerBuilder $container, array $config): void
+    {
         $monolog = $config['monolog_handler'] ?? [];
         // Check Monolog before referencing BeaconMonologHandler — class_exists(BeaconMonologHandler)
         // would autoload a file that extends AbstractProcessingHandler and fatals without monolog.
@@ -507,6 +535,39 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $handler->setPublic(false);
             $container->setDefinition(BeaconMonologHandler::class, $handler);
         }
+    }
+
+    /**
+     * Registers the shared pause of the Envelopes (`transport.pause`, 1.31.0); null when it is turned off.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function registerEnvelopePause(ContainerBuilder $container, array $config): ?Reference
+    {
+        if (!(bool) $config['transport']['pause']['enabled']) {
+            return null;
+        }
+
+        $pool  = (string) $config['transport']['pause']['cache'];
+        $pause = new Definition(EnvelopePause::class, [
+            // A closure: the pool needs the logger, whose Beacon handler needs the client that uses the pause.
+            '$cache'  => new ServiceClosureArgument(new Reference($pool, $pool === 'cache.app' ? ContainerBuilder::NULL_ON_INVALID_REFERENCE : ContainerBuilder::EXCEPTION_ON_INVALID_REFERENCE)),
+            '$logger' => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+        ]);
+        $pause->setPublic(false);
+        $container->setDefinition(EnvelopePause::class, $pause);
+
+        return new Reference(EnvelopePause::class);
+    }
+
+    /**
+     * Random first delay of the periodic exporters in persistent processes (1.31.0).
+     */
+    private function registerFirstFlushDelay(ContainerBuilder $container): void
+    {
+        $delay = new Definition(FirstFlushDelay::class);
+        $delay->setPublic(false);
+        $container->setDefinition(FirstFlushDelay::class, $delay);
     }
 
     /**
@@ -571,7 +632,10 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$verifyPeer'         => (bool) $config['verify_peer'],
             '$logger'             => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             '$backoffCache'       => new Reference('cache.app', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            '$backoff'            => $metrics['backoff'],
+            '$firstDelay'         => new Reference(FirstFlushDelay::class),
         ]);
+        $this->registerFirstFlushDelay($container);
         $exporter->setPublic(false);
         $container->setDefinition(MetricsExporter::class, $exporter);
 
@@ -684,7 +748,9 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$deployMarker'  => '%kernel.project_dir%|' . (is_string($config['release'] ?? null) ? $config['release'] : ''),
             '$spool'         => (string) $usage['process'] === 'persistent' ? null : new Reference(UsageSpoolInterface::class),
             '$minInterval'   => (int) $usage['min_interval'],
+            '$firstDelay'    => new Reference(FirstFlushDelay::class),
         ]);
+        $this->registerFirstFlushDelay($container);
         $exporter->setPublic(false);
         $container->setDefinition(UsageExporter::class, $exporter);
 
@@ -697,7 +763,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         $container->setDefinition('nowo.beacon.usage.flush_listener', $flush);
 
         if ((string) $usage['token_period'] === UsageKey::PERIOD_NONE) {
-            trigger_deprecation('nowo-tech/beacon-bundle', '1.30.1', 'The "nowo_beacon.usage.token_period: none" setting is deprecated and will be removed in the next minor version: stable tokens link one person across months. Use the default "month".');
+            trigger_deprecation('nowo-tech/beacon-bundle', '1.30.1', 'The "nowo_beacon.usage.token_period: none" setting is deprecated and will be removed in 2.0: stable tokens link one person across months. Use the default "month".');
         }
 
         $key = null;
@@ -1343,6 +1409,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
         ?string $release,
         string $serverName,
         bool $hasProvider = false,
+        bool $hasPause = false,
     ): void {
         $tester = new Definition(BeaconConnectionTester::class, [
             '$parser'           => new Reference(BeaconDsnParser::class),
@@ -1357,6 +1424,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             '$logger'           => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             '$ingestPaths'      => new Reference(IngestPathResolver::class),
             '$credentials'      => $hasProvider ? new Reference(BeaconCredentialsResolver::class) : null,
+            ...($hasPause ? ['$pause' => new Reference(EnvelopePause::class)] : []),
         ]);
         $tester->setAutowired(false);
         $tester->setPublic(false);

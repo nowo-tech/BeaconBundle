@@ -53,7 +53,7 @@ Send errors, messages, performance transactions and operational items (queue sna
 - `BeaconClientInterface`: messages, exceptions, breadcrumbs, tags / scope, transactions, `before_send`.
 - Automatic reporting: `kernel.exception`, console errors, final Messenger failures, PHP warnings, process fatals, optional Monolog handler.
 - Outbound context switches (`send.*`) with secret redaction; opt-in Doctrine SQL / HttpClient spans.
-- Transports `sync`, `async`, `messenger`; bounded HTTP timeouts; retries with backoff on Beacon 5xx answers — a synchronous send never waits for a `Retry-After` above `transport.retry.max_delay_ms`, background sends honour it in full.
+- Transports `sync`, `async`, `messenger`; bounded HTTP timeouts; retries with backoff on Beacon 5xx answers — a synchronous send never waits for a `Retry-After` above `transport.retry.max_delay_ms`, nor does a background send while `transport.pause` is on (1.31+); while Beacon cannot take requests Envelopes are dropped for 30 s … 5 minutes, shared through a cache pool (`transport.pause.cache`); one Envelope that fails alone never stops the others.
 - FrankenPHP worker safety without `kernel.reset` between requests.
 - Opt-in features with their own specs: connection test command (`specs/003`), Messenger observability (`specs/004`), deploy markers (`specs/005`), self-test command / service / opt-in JSON endpoint (`specs/006`), Scheduler check-ins (`specs/007`), Messenger remote retry / discard pulled from Beacon (`specs/008`).
 
@@ -98,7 +98,7 @@ Rule: every behavior change ships with **tests** under `tests/` (unit, integrati
 | REQ-TWIG-005 | `make check-no-raw-html-form`, `.scripts/check-no-raw-html-form.sh` | No raw `<form>` / `<input>` in Twig (demo login uses a FormType) |
 | REQ-TEST-011 | `make demo-smoke` | Boot `demo/symfony8` and assert one HTTP 200 |
 | REQ-DEMO-008 | [`FRANKENPHP-WORKER-AUDIT.md`](FRANKENPHP-WORKER-AUDIT.md) | Worker-mode audit (kernel not reset between requests) |
-| REQ-RUNTIME-001 | `src/Envelope/BoundedRetryAfterStrategy.php`, `src/Envelope/IngestHttpClientFactory.php`, `tests/Unit/Envelope/IngestHttpClientFactoryTest.php` | Bounded remote I/O: a synchronous send never waits for a `Retry-After` above `transport.retry.max_delay_ms`; background sends honour it |
+| REQ-RUNTIME-001 | `src/Envelope/BoundedRetryAfterStrategy.php`, `src/Envelope/IngestHttpClientFactory.php`, `tests/Unit/Envelope/IngestHttpClientFactoryTest.php` | Bounded remote I/O: a synchronous send never waits for a `Retry-After` above `transport.retry.max_delay_ms`; background sends honour it only with `transport.pause` off (`src/Envelope/EnvelopePause.php`) |
 | REQ-SF-004 | `src/Controller/SelfTestController.php` (`#[Route]`), `src/Routing/BeaconRouteLoader.php`, `tests/Integration/RoutingControllersOnlyTest.php` | Attribute routes that stay opt-in: not autoconfigured, exposed only by the `type: nowo_beacon` import |
 | REQ-IDE-006 | [`CONTRIBUTING.md`](CONTRIBUTING.md#cursor-agent-req-ide-006) | Cursor Agent: Ctrl+Enter submit, queued follow-ups |
 

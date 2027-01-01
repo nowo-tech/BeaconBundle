@@ -14,7 +14,7 @@ interface DeployCapableInterface
     /**
      * @param array{release: string, environment?: string|null, commit?: string|null, url?: string|null, name?: string|null, deployed_at?: float|null} $deploy
      *
-     * @return string|null Event id when sent (null when disabled)
+     * @return string|null Event id when sent (null when disabled or dropped)
      */
     public function captureDeploy(array $deploy): ?string;
 }

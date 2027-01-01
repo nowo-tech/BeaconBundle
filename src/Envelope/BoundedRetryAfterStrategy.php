@@ -23,11 +23,15 @@ use function time;
  * `Retry-After` exceeds the bound: the send fails at once with the server's status (logged as usual) rather than
  * retrying earlier than Beacon asked. A `Retry-After` within the bound is honoured as before.
  *
- * Background sends (`async` flush, Messenger handler) do not use this strategy and keep honouring the full
+ * Background sends (`async` flush, Messenger handler) use it while `transport.pause` is on (1.31.0): the long
+ * `Retry-After` starts the pause instead of holding a consumer. With the pause off they keep honouring the full
  * `Retry-After`.
  */
 final class BoundedRetryAfterStrategy implements RetryStrategyInterface
 {
+    /** `user_data` of a request that is not retried: the server failed on the Envelopes before it ({@see EnvelopePause::isCounting()}). */
+    public const SINGLE_ATTEMPT = 'nowo_beacon.single_attempt';
+
     /**
      * @param int $maxDelayMs Longest `Retry-After` a synchronous send waits for, in milliseconds (0 = no bound)
      */
@@ -39,6 +43,10 @@ final class BoundedRetryAfterStrategy implements RetryStrategyInterface
 
     public function shouldRetry(AsyncContext $context, ?string $responseContent, ?TransportExceptionInterface $exception): ?bool
     {
+        if ($context->getInfo('user_data') === self::SINGLE_ATTEMPT) {
+            return false;
+        }
+
         $retry = $this->inner->shouldRetry($context, $responseContent, $exception);
         if ($retry !== true || $this->maxDelayMs <= 0) {
             return $retry;

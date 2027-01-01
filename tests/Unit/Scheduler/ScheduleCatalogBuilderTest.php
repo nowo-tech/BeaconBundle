@@ -193,7 +193,7 @@ final class ScheduleCatalogBuilderTest extends TestCase
 
         $next = $builder->build()[0]['entries'][0]['next_run_at'];
         self::assertIsString($next);
-        self::assertGreaterThan(new DateTimeImmutable('-1 minute'), new DateTimeImmutable($next));
+        self::assertGreaterThan((new DateTimeImmutable('-1 minute'))->getTimestamp(), (new DateTimeImmutable($next))->getTimestamp());
     }
 
     /**

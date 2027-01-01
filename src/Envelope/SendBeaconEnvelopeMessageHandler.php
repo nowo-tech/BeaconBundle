@@ -15,11 +15,17 @@ final class SendBeaconEnvelopeMessageHandler
 {
     public function __construct(
         private readonly EnvelopeTransportInterface $transport,
+        private readonly ?EnvelopePause $pause = null,
     ) {
     }
 
-    public function __invoke(SendBeaconEnvelopeMessage $message): void
+    /**
+     * Whether Beacon accepted the Envelope (read when the message is handled inline; a worker ignores it).
+     */
+    public function __invoke(SendBeaconEnvelopeMessage $message): bool
     {
-        $this->transport->send($message->envelopeBody);
+        $send = fn (): bool => $this->transport->send($message->envelopeBody);
+
+        return $message->ignorePause && $this->pause instanceof EnvelopePause ? $this->pause->ignoring($send) : $send();
     }
 }

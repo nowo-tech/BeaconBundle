@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Integration;
 
+use ArrayObject;
+use DateTimeImmutable;
 use DomainException;
 use LogicException;
 use Monolog\Handler\AbstractProcessingHandler;
+use Monolog\Level;
+use Monolog\LogRecord;
 use Nowo\BeaconBundle\Client\BeaconClientFactory;
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
@@ -53,6 +57,7 @@ use Nowo\BeaconBundle\Scheduler\TaskDescriptionResolver;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTest;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailHandler;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailMessage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use RuntimeException;
@@ -154,7 +159,7 @@ final class ExtensionLoadTest extends TestCase
         $ingestClient = $container->getDefinition('nowo.beacon.ingest_http_client');
         self::assertSame([IngestHttpClientFactory::class, 'create'], $ingestClient->getFactory());
         self::assertEquals(
-            [new Reference('http_client'), 2, 500, 2.0, 5000, 0.1, [500, 502, 503, 504]],
+            [new Reference('http_client'), 2, 500, 2.0, 5000, 0.1, [500, 502, 503, 504], true],
             $ingestClient->getArguments(),
         );
         self::assertEquals(
@@ -186,7 +191,7 @@ final class ExtensionLoadTest extends TestCase
         ]], $container);
 
         self::assertEquals(
-            [new Reference('http_client'), 4, 250, 3.0, 2000, 0.0, [503]],
+            [new Reference('http_client'), 4, 250, 3.0, 2000, 0.0, [503], true],
             $container->getDefinition('nowo.beacon.ingest_http_client')->getArguments(),
         );
         self::assertEquals(
@@ -396,6 +401,57 @@ final class ExtensionLoadTest extends TestCase
         (new NowoBeaconExtension())->prepend($container);
 
         self::assertSame([], $container->getExtensionConfig('monolog'));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function reportingOffProvider(): iterable
+    {
+        yield 'enabled: false' => [['enabled' => false, 'dsn' => 'https://pubkey:secret@beacon.example.com/5']];
+        yield 'no DSN' => [['enabled' => true, 'dsn' => '']];
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    #[DataProvider('reportingOffProvider')]
+    public function testMonologHandlerCompilesAsANoOpWhenReportingIsOff(array $config): void
+    {
+        if (!class_exists(AbstractProcessingHandler::class)) {
+            self::markTestSkipped('monolog/monolog not installed');
+        }
+
+        $container = $this->createContainer();
+        $this->registerMonologExtension($container);
+        $config['monolog_handler'] = ['enabled' => true];
+        $container->prependExtensionConfig('nowo_beacon', $config);
+
+        $extension = new NowoBeaconExtension();
+        $extension->prepend($container);
+        self::assertSame(BeaconMonologHandler::class, $container->getExtensionConfig('monolog')[0]['handlers']['nowo_beacon']['id']);
+        $extension->load([$config], $container);
+
+        // As MonologBundle does with a `service` handler: the logger references the id that prepend() named.
+        $container->setDefinition('monolog.logger', (new Definition(ArrayObject::class, [[new Reference(BeaconMonologHandler::class)]]))->setPublic(true));
+        $container->setAlias('test.beacon_client', BeaconClientInterface::class)->setPublic(true);
+        $container->compile(true);
+
+        $client = $container->get('test.beacon_client');
+        self::assertInstanceOf(NullBeaconClient::class, $client);
+        self::assertFalse($client->isEnabled());
+
+        $logger = $container->get('monolog.logger');
+        self::assertInstanceOf(ArrayObject::class, $logger);
+        $handler = $logger[0];
+        self::assertInstanceOf(BeaconMonologHandler::class, $handler);
+        // The record is taken and bubbles on; the null client receives nothing to send.
+        self::assertFalse($handler->handle(new LogRecord(
+            datetime: new DateTimeImmutable(),
+            channel: 'app',
+            level: Level::Error,
+            message: 'boom log',
+        )));
     }
 
     public function testPrependWiresMonologHandlerWhenEnabled(): void

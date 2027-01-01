@@ -15,7 +15,9 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
+use function array_diff;
 use function implode;
+use function in_array;
 use function is_string;
 use function sprintf;
 
@@ -130,6 +132,7 @@ final class SelfTestCommand extends Command
         $kinds = $type === self::TYPE_ALL ? BeaconSelfTest::RETURNING_KINDS : [$type];
         $rows  = [];
         $exit  = Command::SUCCESS;
+        $seen  = [];
 
         foreach ($kinds as $kind) {
             if ($type === self::TYPE_ALL && $kind === BeaconSelfTest::KIND_MESSENGER_FAILURE && !$this->selfTest->isMessengerAvailable()) {
@@ -141,6 +144,10 @@ final class SelfTestCommand extends Command
             try {
                 $result = $this->selfTest->run($kind, $runToken);
                 $rows[] = [$kind, $result->eventId ?? '—', $result->delivery];
+                $seen[] = $result->delivery;
+                if ($result->delivery === SelfTestResult::DELIVERY_DROPPED) {
+                    $exit = Command::FAILURE;
+                }
                 if ($result->delivery === SelfTestResult::DELIVERY_QUEUED) {
                     $io->note('BeaconSelfTestFailMessage was queued: run a worker (messenger:consume) so the failure is reported.');
                 }
@@ -155,12 +162,20 @@ final class SelfTestCommand extends Command
         $io->table(['Kind', 'Event id', 'Delivery'], $rows);
 
         if ($exit !== Command::SUCCESS) {
-            $io->error('Some self-test kinds could not run.');
+            $io->error('Some self-test kinds could not run, or their event was dropped: by before_send, or because it could not be built or queued (see the application log).');
 
             return $exit;
         }
 
-        $io->success(sprintf('Self-test sent. Filter Beacon Issues by tag %s:%s.', BeaconSelfTest::TAG, $runToken));
+        if (in_array(SelfTestResult::DELIVERY_NOT_ACCEPTED, $seen, true)) {
+            $io->warning('Beacon did not accept every event or cannot be reached now (see the application log).');
+
+            return Command::SUCCESS;
+        }
+
+        // Only an accepted event is "sent"; a listener or a worker reports the others, and nothing here sees their answer.
+        $sent = array_diff($seen, [SelfTestResult::DELIVERY_SENT]) === [];
+        $io->success(sprintf('Self-test %s. Filter Beacon Issues by tag %s:%s.', $sent ? 'sent' : 'finished (see Delivery)', BeaconSelfTest::TAG, $runToken));
 
         return Command::SUCCESS;
     }

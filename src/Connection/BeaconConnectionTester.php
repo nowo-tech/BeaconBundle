@@ -10,6 +10,7 @@ use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
 use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
+use Nowo\BeaconBundle\Envelope\EnvelopePause;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\SendOptions;
 use Nowo\BeaconBundle\Ingest\IngestPathResolver;
@@ -54,6 +55,7 @@ final class BeaconConnectionTester
         private readonly ?LoggerInterface $logger = null,
         ?IngestPathResolver $ingestPaths = null,
         private readonly ?BeaconCredentialsResolver $credentials = null,
+        private readonly ?EnvelopePause $pause = null,
     ) {
         $this->dsn         = new SensitiveParameterValue($dsn);
         $this->ingestPaths = $ingestPaths ?? new IngestPathResolver();
@@ -135,6 +137,8 @@ final class BeaconConnectionTester
         $target['envelope_url'] = $transport->getEnvelopeUrl();
 
         if ($result->isAccepted()) {
+            // 1.31: the server takes requests, so the next captures need not wait for the end of a pause.
+            $this->pause?->lift($dsn);
             $suffix = $this->reportingEnabled
                 ? ''
                 : ' Note: nowo_beacon.enabled is false (automatic reporting remains off).';

@@ -6,6 +6,7 @@ namespace Nowo\BeaconBundle\EventListener;
 
 use ErrorException;
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
+use Nowo\BeaconBundle\Client\ReportsDeliveryInterface;
 
 use function error_get_last;
 use function in_array;
@@ -124,6 +125,10 @@ final class BeaconFatalErrorHandler
         $message = $error['message'] ?? '';
         $file    = $error['file'] ?? '';
         $line    = $error['line'] ?? 0;
+
+        if ($this->client instanceof ReportsDeliveryInterface) {
+            $this->client->forgetInterruptedSend();
+        }
 
         $exception = new ErrorException($message, 0, $type, $file, $line);
         $this->client->captureException($exception, [

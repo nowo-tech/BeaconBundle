@@ -6,6 +6,7 @@ namespace Nowo\BeaconBundle\Tests\Unit\Usage;
 
 use DateTimeImmutable;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Metrics\FirstFlushDelay;
 use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Tests\Fixtures\ArrayLogger;
 use Nowo\BeaconBundle\Tests\Fixtures\Usage\BeaconUsageRules;
@@ -63,7 +64,7 @@ final class UsageExporterTest extends TestCase
     /**
      * @param list<array{0: int, 1: array<string, string>, 2?: string}|int|string> $answers status, 'error', or [status, headers, body]
      */
-    private function exporter(array $answers = [], ?CacheItemPoolInterface $cache = null, string $dsn = self::DSN, string $deploy = 'app|1.0', bool $gzip = true): UsageExporter
+    private function exporter(array $answers = [], ?CacheItemPoolInterface $cache = null, string $dsn = self::DSN, string $deploy = 'app|1.0', bool $gzip = true, ?FirstFlushDelay $firstDelay = null): UsageExporter
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$answers): MockResponse {
             $this->requests[] = ['method' => $method, 'url' => $url, 'options' => $options];
@@ -93,7 +94,20 @@ final class UsageExporterTest extends TestCase
             $cache,
             $deploy,
             $gzip,
+            firstDelay: $firstDelay,
         );
+    }
+
+    public function testTheFirstExportOfAPersistentProcessUsesTheInjectedDelay(): void
+    {
+        $exporter = $this->exporter(firstDelay: new FirstFlushDelay(static fn (int $min, int $max): int => 40));
+
+        $this->time += 39;
+        self::assertFalse($exporter->flushIfDue());
+        ++$this->time;
+        self::assertTrue($exporter->flushIfDue());
+        $this->time += 299;
+        self::assertFalse($exporter->flushIfDue());
     }
 
     private function hit(string $route = 'invoice_show', int $status = 200, ?string $person = 'alice'): void

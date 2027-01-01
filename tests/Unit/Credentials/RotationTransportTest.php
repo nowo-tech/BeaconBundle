@@ -10,7 +10,9 @@ use Nowo\Beacon\Breadcrumb\BreadcrumbBuffer;
 use Nowo\Beacon\Scope\Scope;
 use Nowo\BeaconBundle\Client\BeaconClientFactory;
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
+use Nowo\BeaconBundle\Client\Delivery;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
+use Nowo\BeaconBundle\Client\ReportsDeliveryInterface;
 use Nowo\BeaconBundle\Client\ResolvingBeaconClient;
 use Nowo\BeaconBundle\Credentials\BeaconCredentials;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
@@ -349,5 +351,25 @@ final class RotationTransportTest extends TestCase
         foreach (F::secrets() as $secret) {
             self::assertStringNotContainsString($secret, $logged);
         }
+    }
+
+    public function testDeliveryCallsReachTheClientOfTheCurrentCredentials(): void
+    {
+        $inner = $this->createMockForIntersectionOfInterfaces([BeaconClientInterface::class, ReportsDeliveryInterface::class]);
+        $inner->expects(self::once())->method('deliver')->willReturn(new Delivery('id', Delivery::SENT));
+        $inner->expects(self::once())->method('liftPause');
+        $inner->expects(self::once())->method('forgetInterruptedSend');
+        $client = new ResolvingBeaconClient($this->resolver(0), static fn (): BeaconClientInterface => $inner);
+
+        self::assertSame(Delivery::SENT, $client->deliver(static fn (): string => 'id', true)->outcome);
+        $client->liftPause();
+        $client->forgetInterruptedSend();
+
+        // A client that does not report deliveries drops them; before the first use there is no send to forget.
+        $plain = new ResolvingBeaconClient($this->resolver(0), static fn (): BeaconClientInterface => new NullBeaconClient());
+        $plain->forgetInterruptedSend();
+        self::assertSame(Delivery::DROPPED, $plain->deliver(static fn (): string => 'id')->outcome);
+        $plain->liftPause();
+        $plain->forgetInterruptedSend();
     }
 }

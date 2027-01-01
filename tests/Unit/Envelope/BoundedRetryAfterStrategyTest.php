@@ -60,4 +60,22 @@ final class BoundedRetryAfterStrategyTest extends TestCase
         self::assertSame(400, $client->request('POST', 'https://beacon.example.com/api/5/envelope/')->getStatusCode());
         self::assertSame(1, $httpClient->getRequestsCount());
     }
+
+    public function testARequestMarkedAsASingleAttemptIsNeverRetried(): void
+    {
+        $httpClient = new MockHttpClient([
+            new MockResponse('', ['http_code' => 503]),
+            new MockResponse('', ['http_code' => 202]),
+        ]);
+        $client = new RetryableHttpClient(
+            $httpClient,
+            new BoundedRetryAfterStrategy(new GenericRetryStrategy([503], 0, 1.0, 1000, 0.0), 1000),
+            2,
+        );
+
+        $response = $client->request('POST', 'https://beacon.example.com/api/5/envelope/', ['user_data' => BoundedRetryAfterStrategy::SINGLE_ATTEMPT]);
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame(1, $httpClient->getRequestsCount());
+    }
 }

@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\Tests\Unit\Command;
 
+use Nowo\BeaconBundle\Client\BeaconClient;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
 use Nowo\BeaconBundle\Command\MessengerReportCommand;
+use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
+use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\Tests\Fixtures\RecordingBeaconClient;
 use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
@@ -24,7 +28,7 @@ final class MessengerReportCommandTest extends TestCase
         $tester = new CommandTester(new MessengerReportCommand($client, $this->locator(), ['failed']));
 
         self::assertSame(Command::SUCCESS, $tester->execute([]));
-        self::assertStringContainsString('Queue snapshot sent (event snapshot-id).', $tester->getDisplay());
+        self::assertStringContainsString('Queue snapshot handed over, not confirmed', $tester->getDisplay());
 
         self::assertSame([[
             ['name' => 'async', 'count' => 7, 'failure' => false],
@@ -33,6 +37,20 @@ final class MessengerReportCommandTest extends TestCase
             ['name' => 'sync', 'count' => null, 'failure' => false],
             ['name' => 'unknown', 'count' => null, 'failure' => false],
         ]], $client->snapshots);
+    }
+
+    /**
+     * The queue is down: the client drops the Envelope instead of throwing (1.31), so the exit code has to say it.
+     */
+    public function testADroppedEnvelopeFailsTheCommand(): void
+    {
+        $transport = $this->createStub(EnvelopeTransportInterface::class);
+        $transport->method('getDsn')->willReturn((new BeaconDsnParser())->parse('https://pubkey:fixture-secret@beacon.example.test/5'));
+        $transport->method('send')->willThrowException(new RuntimeException('queue down'));
+        $tester = new CommandTester(new MessengerReportCommand(new BeaconClient($transport, new EnvelopeBuilder('test')), $this->locator(), ['failed']));
+
+        self::assertSame(Command::FAILURE, $tester->execute([]));
+        self::assertStringContainsString('Queue snapshot not sent', $tester->getDisplay());
     }
 
     public function testFailureTransportOptionOverridesConfigAndDryRunSendsNothing(): void

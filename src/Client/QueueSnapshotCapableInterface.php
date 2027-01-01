@@ -16,7 +16,7 @@ interface QueueSnapshotCapableInterface
      *
      * @param list<array{name: string, count: int|null, failure: bool}> $transports
      *
-     * @return string|null Event id when sent (null when disabled)
+     * @return string|null Event id when sent (null when disabled or dropped)
      */
     public function captureQueueSnapshot(array $transports): ?string;
 }

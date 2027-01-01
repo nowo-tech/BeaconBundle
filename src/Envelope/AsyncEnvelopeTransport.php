@@ -74,6 +74,22 @@ final class AsyncEnvelopeTransport implements FlushableEnvelopeTransportInterfac
     }
 
     /**
+     * Send one Envelope and wait for its answer (an explicit order of a command, whose outcome is printed).
+     *
+     * @internal
+     */
+    public function sendAndWait(string $envelopeBody): bool
+    {
+        $result = $this->inner->sendDetailed($envelopeBody);
+        if ($this->onUnauthorized instanceof Closure && $result->getStatusCode() === 401) {
+            $retried = ($this->onUnauthorized)($envelopeBody, $result);
+            $result  = $retried instanceof TransportResult ? $retried : $result;
+        }
+
+        return $result->isAccepted();
+    }
+
+    /**
      * {@inheritdoc}
      */
     public function flush(): void
@@ -92,15 +108,13 @@ final class AsyncEnvelopeTransport implements FlushableEnvelopeTransportInterfac
      */
     private function finalize(array $entry): void
     {
-        $result = $this->inner->finalizeStarted($entry[0], $entry[1], $entry[2]);
-        if ($entry[3] === null || !$this->onUnauthorized instanceof Closure || $result->getStatusCode() !== 401) {
-            return;
-        }
-
         try {
-            ($this->onUnauthorized)($entry[3], $result);
+            $result = $this->inner->finalizeStarted($entry[0], $entry[1], $entry[2]);
+            if ($entry[3] !== null && $this->onUnauthorized instanceof Closure && $result->getStatusCode() === 401) {
+                ($this->onUnauthorized)($entry[3], $result);
+            }
         } catch (Throwable) {
-            // Reporting never throws.
+            // Reporting never throws, and one failure does not leave the other pending requests unread.
         }
     }
 

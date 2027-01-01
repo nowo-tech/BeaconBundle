@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Tests\Unit\Command;
 
 use DivisionByZeroError;
+use Nowo\BeaconBundle\Client\BeaconClient;
 use Nowo\BeaconBundle\Client\NullBeaconClient;
 use Nowo\BeaconBundle\Command\SelfTestCommand;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
+use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
+use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\EventListener\BeaconConsoleErrorListener;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTest;
 use Nowo\BeaconBundle\SelfTest\BeaconSelfTestException;
@@ -15,6 +18,7 @@ use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailHandler;
 use Nowo\BeaconBundle\SelfTest\Message\BeaconSelfTestFailMessage;
 use Nowo\BeaconBundle\Tests\Fixtures\RecordingBeaconClient;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\ApplicationTester;
@@ -34,6 +38,18 @@ use function set_error_handler;
 final class SelfTestCommandTest extends TestCase
 {
     private const DSN = 'https://pub:secret@beacon.example.com/7';
+
+    public function testACaptureThatWasDroppedFailsTheCommand(): void
+    {
+        $transport = $this->createStub(EnvelopeTransportInterface::class);
+        $transport->method('getDsn')->willReturn((new BeaconDsnParser())->parse(self::DSN));
+        $transport->method('send')->willThrowException(new RuntimeException('queue down'));
+        $selfTest = new BeaconSelfTest(new BeaconClient($transport, new EnvelopeBuilder('test')), new BeaconDsnParser(), self::DSN);
+        $tester   = new CommandTester(new SelfTestCommand($selfTest));
+
+        self::assertSame(Command::FAILURE, $tester->execute(['type' => BeaconSelfTest::KIND_CAPTURED_MESSAGE]));
+        self::assertStringContainsString('dropped', $tester->getDisplay());
+    }
 
     public function testWithoutTypeListsKinds(): void
     {

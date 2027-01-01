@@ -17,7 +17,7 @@ interface CheckInCapableInterface
      *
      * @param list<array{name: string, entries: list<array<string, mixed>>}> $schedules
      *
-     * @return string|null Event id when sent (null when disabled)
+     * @return string|null Event id when sent (null when disabled or dropped)
      */
     public function captureScheduleCatalog(array $schedules): ?string;
 
@@ -26,7 +26,7 @@ interface CheckInCapableInterface
      *
      * @param array<string, mixed> $checkIn `run_id`, `schedule`, `recurring_id`, `status`, `triggered_at`, …
      *
-     * @return string|null Event id when sent (null when disabled)
+     * @return string|null Event id when sent (null when disabled or dropped)
      */
     public function captureCheckIn(array $checkIn): ?string;
 }

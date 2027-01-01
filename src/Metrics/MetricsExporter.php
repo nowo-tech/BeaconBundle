@@ -75,6 +75,8 @@ final class MetricsExporter implements PeriodicExporterInterface
     /**
      * @param array<string, string> $resourceAttributes
      * @param (Closure(): float)|null $now Unix time in seconds; injectable for tests
+     * @param int|null $backoff seconds without exports after a failed one (`metrics.backoff`); null = `$flushInterval`
+     * @param FirstFlushDelay|null $firstDelay delay of the first {@see flushIfDue()}; null = one `$flushInterval`
      */
     public function __construct(
         private readonly MetricAggregator $aggregator,
@@ -91,6 +93,8 @@ final class MetricsExporter implements PeriodicExporterInterface
         ?string $clientName = null,
         ?Closure $now = null,
         private readonly ?CacheItemPoolInterface $backoffCache = null,
+        private readonly ?int $backoff = null,
+        ?FirstFlushDelay $firstDelay = null,
     ) {
         $this->httpClient = new ExplicitTlsHttpClient($httpClient, $verifyPeer);
         $this->clientName = $clientName ?? ClientUserAgent::resolve();
@@ -98,6 +102,10 @@ final class MetricsExporter implements PeriodicExporterInterface
         $this->now        = $now ?? static fn (): float => microtime(true);
         // @igor-ignore - Process-level export timer of the intentionally shared aggregate.
         $this->lastFlushAt = ($this->now)();
+        if ($firstDelay instanceof FirstFlushDelay) {
+            // @igor-ignore - Process-level export timer of the intentionally shared aggregate.
+            $this->lastFlushAt -= $this->flushInterval - $firstDelay->seconds($this->flushInterval);
+        }
     }
 
     /**
@@ -284,7 +292,7 @@ final class MetricsExporter implements PeriodicExporterInterface
     }
 
     /**
-     * Whether a recent export failed: no export for one `flush_interval`, so an unreachable or overloaded Beacon costs
+     * Whether a recent export failed: no export for `metrics.backoff` seconds (one `flush_interval` by default), so an unreachable or overloaded Beacon costs
      * one attempt per interval instead of one per request. A persistent process keeps the deadline in memory; classic
      * processes share it through a small cache item.
      */
@@ -303,14 +311,15 @@ final class MetricsExporter implements PeriodicExporterInterface
 
     private function backOff(float $now): void
     {
+        $seconds = $this->backoff ?? $this->flushInterval;
         // @igor-ignore - Process-level back-off deadline of the intentionally shared aggregate.
-        $this->backoffUntil = $now + $this->flushInterval;
+        $this->backoffUntil = $now + $seconds;
         if (!$this->backoffCache instanceof CacheItemPoolInterface) {
             return;
         }
 
         try {
-            $this->backoffCache->save($this->backoffCache->getItem($this->backoffKey)->set(true)->expiresAfter($this->flushInterval));
+            $this->backoffCache->save($this->backoffCache->getItem($this->backoffKey)->set(true)->expiresAfter($seconds));
         } catch (Throwable) {
             // The in-memory deadline still applies.
         }

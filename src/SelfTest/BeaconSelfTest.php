@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\BeaconBundle\SelfTest;
 
+use Closure;
 use InvalidArgumentException;
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
+use Nowo\BeaconBundle\Client\Delivery;
+use Nowo\BeaconBundle\Client\ReportsDeliveryInterface;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Dsn\InvalidBeaconDsnException;
@@ -225,6 +228,11 @@ final readonly class BeaconSelfTest
         $runToken = $runToken !== null && trim($runToken) !== '' ? trim($runToken) : self::newRunToken();
         $this->tagRun($kind, $runToken);
 
+        // 1.31: an explicit order. captured() passes a pause; the kinds that a listener or a worker reports cannot.
+        if (!in_array($kind, [self::KIND_CAPTURED_EXCEPTION, self::KIND_CAPTURED_MESSAGE], true) && $this->client instanceof ReportsDeliveryInterface) {
+            $this->client->liftPause();
+        }
+
         if (self::isUncaught($kind)) {
             $this->throwUncaught($kind, $runToken);
         }
@@ -232,10 +240,10 @@ final readonly class BeaconSelfTest
         return match ($kind) {
             self::KIND_PHP_WARNING        => $this->phpWarning($runToken),
             self::KIND_CAPTURED_EXCEPTION => $this->capturedException($runToken),
-            self::KIND_CAPTURED_MESSAGE   => new SelfTestResult(
+            self::KIND_CAPTURED_MESSAGE   => $this->captured(
                 $kind,
                 $runToken,
-                $this->client->captureMessage(
+                static fn (BeaconClientInterface $client): ?string => $client->captureMessage(
                     sprintf('Beacon self-test: captured message (run %s)', $runToken),
                     'warning',
                     ['beacon_selftest' => ['kind' => $kind, 'run' => $runToken]],
@@ -292,15 +300,35 @@ final readonly class BeaconSelfTest
         return new SelfTestResult(self::KIND_PHP_WARNING, $runToken, null, SelfTestResult::DELIVERY_WARNING_HANDLER);
     }
 
+    /**
+     * @param Closure(BeaconClientInterface): ?string $capture
+     * @param string $delivery reported when Beacon accepted the event
+     */
+    private function captured(string $kind, string $runToken, Closure $capture, string $delivery): SelfTestResult
+    {
+        $result = Delivery::of($this->client, $capture, true);
+
+        return new SelfTestResult($kind, $runToken, $result->eventId, match ($result->outcome) {
+            Delivery::SENT          => $delivery,
+            Delivery::QUEUED        => SelfTestResult::DELIVERY_ENVELOPE_QUEUED,
+            Delivery::NOT_ACCEPTED  => SelfTestResult::DELIVERY_NOT_ACCEPTED,
+            Delivery::NOT_CONFIRMED => $delivery === SelfTestResult::DELIVERY_SENT ? SelfTestResult::DELIVERY_NOT_CONFIRMED : $delivery,
+            default                 => SelfTestResult::DELIVERY_DROPPED,
+        });
+    }
+
     private function capturedException(string $runToken): SelfTestResult
     {
         try {
             throw new BeaconSelfTestException(sprintf('Beacon self-test: handled exception (run %s)', $runToken));
         } catch (BeaconSelfTestException $e) {
-            $eventId = $this->client->captureException($e, ['beacon_selftest' => ['kind' => self::KIND_CAPTURED_EXCEPTION, 'run' => $runToken]]);
+            return $this->captured(
+                self::KIND_CAPTURED_EXCEPTION,
+                $runToken,
+                static fn (BeaconClientInterface $client): ?string => $client->captureException($e, ['beacon_selftest' => ['kind' => self::KIND_CAPTURED_EXCEPTION, 'run' => $runToken]]),
+                SelfTestResult::DELIVERY_SENT,
+            );
         }
-
-        return new SelfTestResult(self::KIND_CAPTURED_EXCEPTION, $runToken, $eventId, SelfTestResult::DELIVERY_SENT);
     }
 
     private function messengerFailure(string $runToken): SelfTestResult
@@ -313,12 +341,12 @@ final readonly class BeaconSelfTest
         } catch (Throwable $e) {
             // Synchronous handling (message not routed to a transport): no worker event fires,
             // so capture the real handler failure inline.
-            $eventId = $this->client->captureException($e, [
+            $capture = static fn (BeaconClientInterface $client): ?string => $client->captureException($e, [
                 'beacon_selftest' => ['kind' => self::KIND_MESSENGER_FAILURE, 'run' => $runToken],
                 'messenger'       => ['message_class' => BeaconSelfTestFailMessage::class, 'sync' => true],
             ]);
 
-            return new SelfTestResult(self::KIND_MESSENGER_FAILURE, $runToken, $eventId, SelfTestResult::DELIVERY_INLINE);
+            return $this->captured(self::KIND_MESSENGER_FAILURE, $runToken, $capture, SelfTestResult::DELIVERY_INLINE);
         }
 
         $delivery = $envelope->last(SentStamp::class) instanceof SentStamp
