@@ -2,6 +2,7 @@
 
 ## Table of contents
 
+- [To 1.31.1](#to-1311)
 - [Unreleased](#unreleased)
 - [To 1.30.1](#to-1301)
 - [To 1.30.0](#to-1300)
@@ -109,6 +110,30 @@
   - [Breaking: `BeaconDsn::getProjectId()` return type](#breaking-beacondsngetprojectid-return-type)
 - [From 1.8.0 to 1.8.1](#from-180-to-181)
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
+
+## To 1.31.1
+
+From **1.31.0**. No configuration change is required. The pause of the Envelopes (`transport.pause`) behaves
+differently:
+
+- **A single transient failure no longer pauses.** A refused connection (or none at all), HTTP 408, 502, 503 and 504
+  count as one failure each; the third failure in a row, in all processes together, starts the pause. A 502 during a
+  blue/green recreate costs nothing: that Envelope keeps its retries, and an accepted Envelope clears the count. HTTP
+  429 still pauses at once.
+- **Shorter first pause**: 10 s instead of 30 s, then 20, 40, 80, 160 and 300 s. `Retry-After` is honoured as before
+  (at most 300 s).
+- **One probe when a pause runs out**: one Envelope of all processes is sent, without retries, while the others are
+  still dropped. If it is accepted, the pause ends and the next one starts at 10 s again; if it fails, the next pause
+  starts at once, twice as long.
+- Against a server that fails on everything, a pause now starts after up to 5 requests (3 for the first Envelope, 1 each
+  for the next two), then costs 1 request per pause. A host name that does not resolve costs 3 × (1 + `max_retries`)
+  attempts before the pause with the curl client (none reaches a server).
+- New metric `beacon.envelope.dropped` (with `metrics.enabled`).
+- If `transport.pause.cache` is not set and `cache.app` is a `DoctrineDbalAdapter` or `PdoAdapter`, the container log
+  (profiler, `var/cache/<env>/*Compiler.log`) has a warning. Set `transport.pause.cache` to silence it; naming
+  `cache.app` there keeps the current pool.
+
+`EnvelopePause` (internal) has a new optional constructor argument `$metrics` and the method `admit()`.
 
 ## Unreleased
 

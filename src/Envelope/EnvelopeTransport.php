@@ -13,7 +13,6 @@ use Nowo\BeaconBundle\Ingest\IngestPathResolver;
 use Nowo\BeaconBundle\Ingest\IngestPaths;
 use Nowo\BeaconBundle\Monolog\BeaconMonologHandler;
 use Psr\Log\LoggerInterface;
-use Symfony\Contracts\HttpClient\Exception\TimeoutExceptionInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
@@ -40,7 +39,8 @@ use function is_string;
  * URL actually used in `url`.
  *
  * With an {@see EnvelopePause} (1.31, `transport.pause`), an Envelope for a destination that is paused is dropped before
- * any request, and every outcome is reported to the pause.
+ * any request, and every outcome is reported to the pause. The one Envelope that probes a pause that has run out is
+ * sent without retries (1.31.1).
  */
 final class EnvelopeTransport implements EnvelopeTransportInterface
 {
@@ -90,12 +90,17 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
      */
     public function sendDetailed(string $envelopeBody): TransportResult
     {
-        if ($this->pause?->drops($this->dsn) === true) {
+        if ($this->pause?->isBusy() === true) {
+            return new TransportResult(false, null, 'The Envelope was created while the pause called the cache or the logger: it was dropped, sending it would call them again.');
+        }
+
+        $admission = $this->admit();
+        if ($admission === EnvelopePause::DROP) {
             return new TransportResult(false, null, 'Beacon did not take the last requests: Envelopes are paused and this one was dropped.');
         }
 
         $versioned = $this->ingestPaths->useVersioned($this->dsn);
-        $response  = $this->request($envelopeBody, $versioned);
+        $response  = $this->request($envelopeBody, $versioned, $admission === EnvelopePause::PROBE);
         if ($response instanceof CoreTransportResult) {
             return $this->fromCore($response);
         }
@@ -116,14 +121,17 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
      * starts with; prefer {@see startProbeAwareRequest()}, which keeps what a legacy retry needs.
      *
      * @internal
+     *
+     * @phpstan-impure
      */
     public function startRequest(string $envelopeBody): ?ResponseInterface
     {
-        if ($this->pause?->drops($this->dsn) === true) {
+        $admission = $this->admit();
+        if ($admission === EnvelopePause::DROP) {
             return null;
         }
 
-        $response = $this->request($envelopeBody, $this->ingestPaths->useVersioned($this->dsn));
+        $response = $this->request($envelopeBody, $this->ingestPaths->useVersioned($this->dsn), $admission === EnvelopePause::PROBE);
 
         return $response instanceof ResponseInterface ? $response : null;
     }
@@ -139,12 +147,13 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
      */
     public function startProbeAwareRequest(string $envelopeBody): ?array
     {
-        if ($this->pause?->drops($this->dsn) === true) {
+        $admission = $this->admit();
+        if ($admission === EnvelopePause::DROP) {
             return null;
         }
 
         $versioned = $this->ingestPaths->useVersioned($this->dsn);
-        $response  = $this->request($envelopeBody, $versioned);
+        $response  = $this->request($envelopeBody, $versioned, $admission === EnvelopePause::PROBE);
         $keep      = $versioned && $this->ingestPaths->mayFallBack() ? $envelopeBody : null;
 
         return $response instanceof ResponseInterface ? [$response, $versioned, $keep] : null;
@@ -181,9 +190,19 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
     }
 
     /**
-     * Start one POST to the versioned or legacy envelope URL; a failure to start is logged and returned.
+     * {@see EnvelopePause::admit()}, or {@see EnvelopePause::SEND} without a pause.
      */
-    private function request(string $envelopeBody, bool $versioned): ResponseInterface|CoreTransportResult
+    private function admit(): int
+    {
+        return $this->pause?->admit($this->dsn) ?? EnvelopePause::SEND;
+    }
+
+    /**
+     * Start one POST to the versioned or legacy envelope URL; a failure to start is logged and returned.
+     *
+     * @param bool $probe the probe of a pause that has run out: no retries
+     */
+    private function request(string $envelopeBody, bool $versioned, bool $probe = false): ResponseInterface|CoreTransportResult
     {
         // Same request as beacon-php's SymfonyHttpClientTransport::send().
         $options = [
@@ -199,7 +218,7 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
             'max_redirects' => 0,
         ];
 
-        if ($this->pause?->isCounting($this->dsn) === true) {
+        if ($probe || $this->pause?->isCounting($this->dsn) === true) {
             $options['user_data'] = BoundedRetryAfterStrategy::SINGLE_ATTEMPT;
         }
 
@@ -207,43 +226,22 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
         try {
             return $this->tlsHttpClient->request('POST', $url, $options);
         } catch (Throwable $exception) {
-            return $this->failure($this->handlerFor($url), $exception, null);
+            return $this->failure($this->handlerFor($url), $exception);
         }
     }
 
     /**
-     * Log a request without an HTTP answer. No connection (refused, DNS, TLS, connect timeout) starts the pause at once;
-     * a request that was sent and got no answer may be the fault of that Envelope, so it only counts. An invalid HTTP
-     * client option says nothing about the server (Symfony's exception for it is a transport exception too).
+     * Log a request without an HTTP answer. Each one counts as one failure for the pause (no connection, DNS, TLS, no
+     * answer in time; 1.31.1: a refused connection no longer pauses at once). An invalid HTTP client option says
+     * nothing about the server (Symfony's exception for it is a transport exception too).
      */
-    private function failure(IngestResponseHandler $responses, Throwable $exception, ?ResponseInterface $response): CoreTransportResult
+    private function failure(IngestResponseHandler $responses, Throwable $exception): CoreTransportResult
     {
         if ($exception instanceof TransportExceptionInterface && !$exception instanceof InvalidArgumentException) {
-            $this->pause?->failed($this->dsn, get_debug_type($exception), atOnce: !self::wasSent($exception, $response));
+            $this->pause?->failed($this->dsn, get_debug_type($exception), atOnce: false);
         }
 
         return $responses->fromFailure($exception);
-    }
-
-    /**
-     * Whether the request left for the server before it failed. The exception does not tell: curl reports a connect
-     * timeout and a slow answer alike. `request_size` (curl) is 0 until there is a connection, TLS included; other
-     * clients only have the connect time. When nothing is known, a timeout counts as sent.
-     */
-    private static function wasSent(Throwable $exception, ?ResponseInterface $response): bool
-    {
-        if (!$response instanceof ResponseInterface) {
-            return false;
-        }
-
-        $size = $response->getInfo('request_size');
-        if ($size !== null) {
-            return $size > 0 || $response->getInfo('size_upload') > 0;
-        }
-
-        $connected = $response->getInfo('connect_time');
-
-        return $connected !== null ? $connected > 0 : $exception instanceof TimeoutExceptionInterface;
     }
 
     /**
@@ -280,7 +278,7 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
         try {
             $status = $response->getStatusCode();
         } catch (Throwable $exception) {
-            return $this->fromCore($this->failure($responses, $exception, $response));
+            return $this->fromCore($this->failure($responses, $exception));
         }
 
         // @igor-ignore - Per-call header reader passed to the pause and the handler and dropped; nothing is stored on the service.

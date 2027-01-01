@@ -30,6 +30,7 @@ use Nowo\BeaconBundle\Context\SecurityUserContextProvider;
 use Nowo\BeaconBundle\Context\UserContextProviderInterface;
 use Nowo\BeaconBundle\Controller\SelfTestController;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
+use Nowo\BeaconBundle\DependencyInjection\Compiler\EnvelopePauseCachePass;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Dsn\DsnPolicy;
 use Nowo\BeaconBundle\Dsn\DsnPolicyChecker;
@@ -109,6 +110,7 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+use function array_key_exists;
 use function array_keys;
 use function array_map;
 use function array_unique;
@@ -294,7 +296,7 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             $container->setParameter('nowo.beacon.enabled', true);
         }
 
-        $pause = $this->registerEnvelopePause($container, $config);
+        $pause = $this->registerEnvelopePause($container, $config, self::namesPauseCache($configs));
 
         $retry          = $config['transport']['retry'];
         $retryArguments = [
@@ -538,11 +540,13 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
     }
 
     /**
-     * Registers the shared pause of the Envelopes (`transport.pause`, 1.31.0); null when it is turned off.
+     * Registers the shared pause of the Envelopes (`transport.pause`, 1.31.0); null when it is turned off. Without an
+     * explicit `transport.pause.cache` the service is tagged for {@see EnvelopePauseCachePass}, which warns when
+     * `cache.app` is on the database (1.31.1).
      *
      * @param array<string, mixed> $config
      */
-    private function registerEnvelopePause(ContainerBuilder $container, array $config): ?Reference
+    private function registerEnvelopePause(ContainerBuilder $container, array $config, bool $explicitCache): ?Reference
     {
         if (!(bool) $config['transport']['pause']['enabled']) {
             return null;
@@ -553,11 +557,34 @@ final class NowoBeaconExtension extends Extension implements PrependExtensionInt
             // A closure: the pool needs the logger, whose Beacon handler needs the client that uses the pause.
             '$cache'  => new ServiceClosureArgument(new Reference($pool, $pool === 'cache.app' ? ContainerBuilder::NULL_ON_INVALID_REFERENCE : ContainerBuilder::EXCEPTION_ON_INVALID_REFERENCE)),
             '$logger' => new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            // Counts the dropped Envelopes (1.31.1); the aggregator only exists with `metrics.enabled`.
+            '$metrics' => new Reference(MetricAggregator::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
         ]);
         $pause->setPublic(false);
+        if (!$explicitCache) {
+            $pause->addTag(EnvelopePauseCachePass::TAG);
+        }
+
         $container->setDefinition(EnvelopePause::class, $pause);
 
         return new Reference(EnvelopePause::class);
+    }
+
+    /**
+     * Whether any configuration file names `transport.pause.cache`, also with the value of the default.
+     *
+     * @param array<int, mixed> $configs
+     */
+    private static function namesPauseCache(array $configs): bool
+    {
+        foreach ($configs as $config) {
+            $pause = is_array($config) && is_array($config['transport'] ?? null) ? ($config['transport']['pause'] ?? null) : null;
+            if (is_array($pause) && array_key_exists('cache', $pause)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

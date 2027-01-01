@@ -169,7 +169,7 @@ final class BeaconClientBrokenQueueTest extends TestCase
     public function testRecordsOfThePauseNeverBecomeEnvelopes(): void
     {
         $requests = 0;
-        $status   = 503;
+        $status   = 429;
         $time     = 1_800_000_000.0;
         $client   = null;
         $get      = static function () use (&$client): BeaconClient {

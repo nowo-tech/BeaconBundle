@@ -13,6 +13,7 @@ use Nowo\BeaconBundle\Envelope\IngestHttpClientFactory;
 use Nowo\BeaconBundle\Envelope\MessengerEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\SendBeaconEnvelopeMessage;
 use Nowo\BeaconBundle\Envelope\SendBeaconEnvelopeMessageHandler;
+use Nowo\BeaconBundle\Envelope\TransportResult;
 use Nowo\BeaconBundle\Tests\Fixtures\ArrayLogger;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -88,30 +89,30 @@ final class EnvelopeTransportPauseTest extends TestCase
         return new EnvelopePause(new ArrayAdapter(), $this->logger, fn (): float => $this->time);
     }
 
-    public function testADeadServerCostsOneRequestPerPauseAndTheHandlerNeverWaitsOrThrows(): void
+    public function testADeadServerCostsThreeRequestsThenOneProbePerPauseAndTheHandlerNeverWaitsOrThrows(): void
     {
         $dead    = static fn (): MockResponse => new MockResponse('', ['error' => 'connection refused']);
-        $handler = new SendBeaconEnvelopeMessageHandler($this->transport([$dead(), $dead()]));
+        $handler = new SendBeaconEnvelopeMessageHandler($this->transport([$dead(), $dead(), $dead(), $dead()]));
 
         for ($i = 0; $i < 10; ++$i) {
             $handler(new SendBeaconEnvelopeMessage("envelope\n"));
         }
 
-        self::assertSame(1, $this->requests);
+        self::assertSame(3, $this->requests, 'three refused connections in a row');
 
-        $this->time += 30;
+        $this->time += 10;
         for ($i = 0; $i < 10; ++$i) {
             $handler(new SendBeaconEnvelopeMessage("envelope\n"));
         }
 
-        self::assertSame(2, $this->requests);
+        self::assertSame(4, $this->requests, 'one probe');
 
-        $this->time += 60;
+        $this->time += 20;
         for ($i = 0; $i < 3; ++$i) {
             $handler(new SendBeaconEnvelopeMessage("envelope\n"));
         }
 
-        self::assertSame(5, $this->requests, 'recovered');
+        self::assertSame(7, $this->requests, 'the probe was accepted: recovered');
     }
 
     /**
@@ -142,17 +143,19 @@ final class EnvelopeTransportPauseTest extends TestCase
      */
     public static function requestsPerPause(): iterable
     {
-        yield 'connection failure' => [0, 1];
+        yield 'connection failure, three Envelopes' => [0, 3];
         yield '500, three Envelopes' => [500, 5];
-        yield '503' => [503, 3];
+        yield '502, three Envelopes' => [502, 5];
+        yield '503, three Envelopes' => [503, 5];
+        yield '504, three Envelopes' => [504, 5];
         yield '429' => [429, 1];
         yield '507, three Envelopes, not in status_codes' => [507, 3];
     }
 
     public function testADroppedEnvelopeIsReportedAsNotAccepted(): void
     {
-        $transport = $this->transport([503]);
-        self::assertSame(503, $transport->sendDetailed("envelope\n")->getStatusCode());
+        $transport = $this->transport([429]);
+        self::assertSame(429, $transport->sendDetailed("envelope\n")->getStatusCode());
 
         $result = $transport->sendDetailed("envelope\n");
         self::assertFalse($result->isAccepted());
@@ -177,15 +180,16 @@ final class EnvelopeTransportPauseTest extends TestCase
 
     public function testAsyncStartsThePauseWhenTheAnswersAreRead(): void
     {
-        $async = new AsyncEnvelopeTransport($this->transport([503, 503]));
+        $async = new AsyncEnvelopeTransport($this->transport([429, 429]));
         self::assertTrue($async->send("envelope\n"));
         self::assertTrue($async->send("envelope\n"));
         $async->flush();
 
         self::assertFalse($async->send("envelope\n"));
         self::assertSame(2, $this->requests, 'those started before the first answer');
-        $this->time += 30;
-        self::assertTrue($async->send("envelope\n"), 'two failures together count as one');
+        $this->time += 10;
+        self::assertTrue($async->send("envelope\n"), 'the second failure changed nothing: this is the probe');
+        self::assertFalse($async->send("envelope\n"), 'only one probe');
     }
 
     public function testAnInvalidClientOptionIsNoServerFailure(): void
@@ -221,9 +225,9 @@ final class EnvelopeTransportPauseTest extends TestCase
 
     /**
      * Symfony's retrying client does not ask the strategy when no address was reached (DNS): these attempts never
-     * arrive at a server, and one Envelope starts the pause.
+     * arrive at a server. Since 1.31.1 each Envelope counts once: the third one starts the pause.
      */
-    public function testAnUnresolvedHostNameIsRetriedForOneEnvelopeOnly(): void
+    public function testAnUnresolvedHostNameIsRetriedForThreeEnvelopes(): void
     {
         $client = new MockHttpClient(function (): MockResponse {
             ++$this->requests;
@@ -237,7 +241,7 @@ final class EnvelopeTransportPauseTest extends TestCase
             self::assertFalse($transport->send("envelope\n"));
         }
 
-        self::assertSame(3, $this->requests);
+        self::assertSame(9, $this->requests);
     }
 
     /**
@@ -293,7 +297,7 @@ final class EnvelopeTransportPauseTest extends TestCase
      * @param array<string, float|int> $info
      */
     #[DataProvider('unanswered')]
-    public function testASlowAnswerCountsAndAFailedConnectionPausesAtOnce(array $info, int $expected): void
+    public function testEveryRequestWithoutAnAnswerCountsOnce(array $info, int $expected): void
     {
         $answers = [];
         for ($i = 0; $i < 5; ++$i) {
@@ -313,13 +317,13 @@ final class EnvelopeTransportPauseTest extends TestCase
      */
     public static function unanswered(): iterable
     {
-        yield 'curl, no connection' => [['request_size' => 0, 'connect_time' => 0.0], 1];
-        yield 'curl, TLS failed' => [['request_size' => 0, 'connect_time' => 0.01], 1];
+        yield 'curl, no connection' => [['request_size' => 0, 'connect_time' => 0.0], 3];
+        yield 'curl, TLS failed' => [['request_size' => 0, 'connect_time' => 0.01], 3];
         yield 'curl, slow answer' => [['request_size' => 300, 'connect_time' => 0.01], 3];
         yield 'curl, slow answer on an open connection' => [['request_size' => 300, 'connect_time' => 0.0], 3];
-        yield 'other client, no connection' => [['connect_time' => 0.0], 1];
+        yield 'other client, no connection' => [['connect_time' => 0.0], 3];
         yield 'other client, slow answer' => [['connect_time' => 0.01], 3];
-        yield 'nothing known' => [[], 1];
+        yield 'nothing known' => [[], 3];
     }
 
     public function testATimeoutOfAClientThatSaysNothingCounts(): void
@@ -336,7 +340,7 @@ final class EnvelopeTransportPauseTest extends TestCase
     public function testAnExplicitOrderPassesThePauseInEveryMode(): void
     {
         $pause   = $this->pause();
-        $inner   = $this->transport([503, 503, 202], $pause);
+        $inner   = $this->transport([429, 429, 202], $pause);
         $handler = new SendBeaconEnvelopeMessageHandler($inner, $pause);
         $handler(new SendBeaconEnvelopeMessage("envelope\n"));
         self::assertFalse($handler(new SendBeaconEnvelopeMessage("envelope\n")));
@@ -388,13 +392,91 @@ final class EnvelopeTransportPauseTest extends TestCase
         self::assertFalse($nested);
     }
 
-    public function testARequestThatCannotStartPausesAtOnce(): void
+    public function testARequestThatCannotStartCountsOnce(): void
     {
         $pause     = $this->pause();
-        $transport = $this->transport([new TransportException('Connection refused.')], $pause);
+        $transport = $this->transport([new TransportException('Connection refused.'), new TransportException('Connection refused.'), new TransportException('Connection refused.')], $pause);
 
         self::assertFalse($transport->send("envelope\n"));
-        self::assertTrue($pause->drops(self::dsn()), 'no response: nothing left for the server');
+        self::assertFalse($pause->drops(self::dsn()));
+        self::assertTrue($pause->isCounting(self::dsn()));
+        self::assertFalse($transport->send("envelope\n"));
+        self::assertFalse($transport->send("envelope\n"));
+        self::assertTrue($pause->drops(self::dsn()), 'the third one pauses');
+        self::assertSame(3, $this->requests);
+    }
+
+    /**
+     * A blue/green recreate answers one 502: that Envelope keeps its retries and nothing pauses (1.31.1).
+     */
+    public function testASingle502LosesNothing(): void
+    {
+        $answers = [502, 202, 502, 502, 502, 202];
+        $client  = new MockHttpClient(function () use (&$answers): MockResponse {
+            ++$this->requests;
+
+            return new MockResponse('', ['http_code' => array_shift($answers) ?? 202]);
+        });
+        $pause     = $this->pause();
+        $transport = new EnvelopeTransport(IngestHttpClientFactory::create($client, delayMs: 0, jitter: 0.0, boundRetryAfter: true), self::dsn(), pause: $pause);
+
+        self::assertTrue($transport->send("envelope\n"), 'retried and accepted');
+        self::assertSame(2, $this->requests);
+        self::assertFalse($pause->isCounting(self::dsn()), 'the 502 was never reported: its retry succeeded');
+
+        self::assertFalse($transport->send("envelope\n"), 'three 502 in a row: this Envelope is lost after its retries');
+        self::assertSame(5, $this->requests);
+        self::assertFalse($pause->drops(self::dsn()), 'one failure pauses nothing');
+        self::assertTrue($transport->send("envelope\n"));
+        self::assertSame([], $this->logger->records);
+    }
+
+    public function testTheProbeIsOneAttemptAndTheOthersWait(): void
+    {
+        $client = new MockHttpClient(function (): MockResponse {
+            ++$this->requests;
+
+            return new MockResponse('', ['http_code' => 503]);
+        });
+        $pause     = $this->pause();
+        $transport = new EnvelopeTransport(IngestHttpClientFactory::create($client, delayMs: 0, jitter: 0.0, boundRetryAfter: true), self::dsn(), pause: $pause);
+        for ($i = 0; $i < 3; ++$i) {
+            $transport->send("envelope\n");
+        }
+
+        self::assertSame(5, $this->requests);
+        $this->time += 10;
+        $probe = $transport->startProbeAwareRequest("envelope\n");
+        self::assertNotNull($probe);
+        self::assertNull($transport->startRequest("envelope\n"), 'dropped while the probe runs');
+        self::assertFalse($transport->finalizeStarted(...$probe)->isAccepted());
+        self::assertSame(6, $this->requests, 'no retries for the probe');
+        self::assertTrue($pause->drops(self::dsn()), 'the next pause began');
+
+        $this->time += 20;
+        $next = $transport->startRequest("envelope\n");
+        self::assertNotNull($next);
+        self::assertFalse($transport->finalizeResponse($next));
+        self::assertSame(7, $this->requests);
+    }
+
+    public function testAnEnvelopeCausedByTheCacheCallIsNotCalledPaused(): void
+    {
+        $transport = null;
+        $nested    = null;
+        $pause     = new EnvelopePause(static function () use (&$transport, &$nested): null {
+            self::assertInstanceOf(EnvelopeTransport::class, $transport); // @phpstan-ignore staticMethod.impossibleType (set by a closure)
+            $nested = $transport->sendDetailed("cache warning\n");
+
+            return null;
+        });
+        $transport = $this->transport([], $pause);
+
+        self::assertTrue($transport->send("envelope\n"));
+        self::assertInstanceOf(TransportResult::class, $nested); // @phpstan-ignore staticMethod.impossibleType (set by a closure)
+        self::assertFalse($nested->isAccepted());
+        self::assertStringNotContainsString('paused', (string) $nested->getErrorMessage());
+        self::assertStringContainsString('cache', (string) $nested->getErrorMessage());
         self::assertSame(1, $this->requests);
     }
 }

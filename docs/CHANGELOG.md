@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Table of contents
 
+- [[1.31.1] - 2027-01-01](#1311---2027-01-01)
 - [[Unreleased]](#unreleased)
 - [[1.30.1] - 2026-12-23](#1301---2026-12-23)
 - [[1.30.0] - 2026-12-21](#1300---2026-12-21)
@@ -88,6 +89,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - [[1.0.2] - 2026-07-20](#102---2026-07-20)
 - [[1.0.1] - 2026-07-20](#101---2026-07-20)
 - [[1.0.0] - 2026-07-20](#100---2026-07-20)
+
+## [1.31.1] - 2027-01-01
+
+Follows Beacon's request and audit ZVQ on the pause of 1.31.0 (`transport.pause`).
+
+### Changed
+
+- New defaults of the pause:
+  - **First pause 10 s** (was 30 s), doubled at each further pause up to 300 s (10, 20, 40, 80, 160, 300). A
+    `Retry-After` still sets the length, at most 300 s.
+  - **Three failures in a row start it**, in all processes together. A refused connection (and any request without a
+    connection), HTTP 408, 502, 503 and 504 now count as one failure each, like 500 and a request without an answer;
+    before, one of them paused at once. A single 502 while a server is replaced loses nothing: that Envelope keeps its
+    retries. Only **HTTP 429 still pauses at once**, with its `Retry-After`: the server asks for fewer requests.
+  - **Half-open end**: when a pause runs out, one Envelope of all processes is sent as a probe, without retries; the
+    others are still dropped. Its 2xx ends the pause and forgets the count and the growth; its failure starts the next
+    pause at once, twice as long. A probe that reports nothing within 30 s lets another Envelope probe. An explicit
+    order (`nowo:beacon:deploy`, `:self-test`) still passes, and a successful `nowo:beacon:test` ends the pause without
+    a probe.
+- Host names that do not resolve: with the curl client each of the three Envelopes makes 1 + `max_retries` attempts
+  before the pause (9 with the defaults; none reaches a server).
+
+### Added
+
+- Metric `beacon.envelope.dropped` (counter, `{envelope}`): Envelopes dropped by the pause in the process, exported
+  with `metrics.enabled`. The log record at the end of a pause still gives the approximate total of all processes.
+- A compile-time warning (container log, shown in the profiler) when `transport.pause.cache` is not set and `cache.app`
+  is a `DoctrineDbalAdapter` or `PdoAdapter` (or a subclass), also through aliases and parent definitions. Set the
+  option, to another pool or even to `cache.app`, to remove it. Nothing else changes.
+
+### Fixed
+
+- An Envelope created while the pause called the cache or the logger was reported as "paused"; its error text now
+  says why it was dropped.
 
 ## [Unreleased]
 

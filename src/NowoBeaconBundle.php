@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle;
 
 use Nowo\BeaconBundle\DependencyInjection\Compiler\CredentialsProviderPass;
+use Nowo\BeaconBundle\DependencyInjection\Compiler\EnvelopePauseCachePass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\MetricsHttpClientPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\RecordingFailureSenderPass;
 use Nowo\BeaconBundle\DependencyInjection\Compiler\ScheduleProviderLocatorPass;
@@ -25,7 +26,8 @@ final class NowoBeaconBundle extends Bundle
     /**
      * Registers the Scheduler check-in provider locator pass (after Symfony's scheduler pass) and the
      * failure-sender recording pass (failure-transport ids in `extra.messenger`), the credentials provider check and the
-     * command loader pass of the Scheduler task descriptions, and the usage token-storage pass (1.30).
+     * command loader pass of the Scheduler task descriptions, the usage token-storage pass (1.30) and the warning about a
+     * pause on a database `cache.app` (1.31.1).
      */
     public function build(ContainerBuilder $container): void
     {
@@ -36,6 +38,8 @@ final class NowoBeaconBundle extends Bundle
         $container->addCompilerPass(new MetricsHttpClientPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new CredentialsProviderPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         $container->addCompilerPass(new UsageTokenStoragePass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
+        // Before optimization: in debug, Symfony's CacheCollectorPass (before removing) replaces cache.app by a TraceableAdapter.
+        $container->addCompilerPass(new EnvelopePauseCachePass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -16);
         // After FrameworkBundle's AddConsoleCommandPass (before removing, priority 0) registers console.command_loader.
         $container->addCompilerPass(new TaskDescriptionCommandLoaderPass(), PassConfig::TYPE_BEFORE_REMOVING, -16);
     }
