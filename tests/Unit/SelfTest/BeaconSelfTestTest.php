@@ -131,7 +131,7 @@ final class BeaconSelfTestTest extends TestCase
         $selfTest = $this->selfTest($client);
 
         $exception = $selfTest->run('captured-exception', 'run1');
-        self::assertSame(['kind' => 'captured-exception', 'run' => 'run1', 'event_id' => 'exception-id', 'delivery' => 'sent', 'tag' => 'beacon_selftest'], $exception->toArray());
+        self::assertSame(['kind' => 'captured-exception', 'run' => 'run1', 'event_id' => 'exception-id', 'delivery' => 'not_confirmed', 'tag' => 'beacon_selftest'], $exception->toArray());
         self::assertInstanceOf(BeaconSelfTestException::class, $client->exceptions[0]['throwable']);
         self::assertSame(['beacon_selftest' => ['kind' => 'captured-exception', 'run' => 'run1']], $client->exceptions[0]['extra']);
 

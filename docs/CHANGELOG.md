@@ -91,6 +91,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_beacon.transport.pause` (**on by default**; `pause: false` turns it off): while Beacon cannot take requests
+  Envelopes are dropped at once instead of opening one request each. It starts at once without a connection or on HTTP
+  408, 429, 502, 503 and 504, and after three failures in a row on another 5xx or a request without an answer; any
+  accepted Envelope clears that count. While failures are counted, Envelopes are sent without retries: a server that
+  answers 500 to everything gets 5 requests per pause when Envelopes are sent one after another; those that start
+  together (`async` mode, several processes) keep their retries, up to 3 requests each, as before. It lasts 30 s, doubled at each further pause up to 5 minutes, or the
+  `Retry-After` of the answer (at most 5 minutes). Processes share it through `transport.pause.cache` (`cache.app`), one
+  per Beacon host and project. One `error` record says that a pause began, and one more when it ends says how many Envelopes it dropped (at `warning` level when none were dropped; see CONFIGURATION). Without
+  a working cache Envelopes are sent as before. See
+  [CONFIGURATION.md](CONFIGURATION.md#pause-while-beacon-cannot-take-requests-131).
+- `nowo_beacon.metrics.backoff`: seconds without metrics exports after a failed one. Left out, one `flush_interval`, as
+  before.
+
+### Changed
+
+- With the pause on, `async` and `messenger` sends no longer wait for a `Retry-After` longer than
+  `transport.retry.max_delay_ms` (as `sync` sends since 1.19.2): it starts the pause instead.
+- Metrics and usage exports: a persistent process makes its first export after a random delay within one
+  `flush_interval`, so the workers started by a deploy do not all export at the same second.
+- `nowo:beacon:deploy` and `nowo:beacon:self-test` send during a pause, and an accepted Envelope (also of
+  `nowo:beacon:test`) ends it.
+- `nowo:beacon:deploy`, `nowo:beacon:messenger-report`, `nowo:beacon:scheduler-catalog` and `nowo:beacon:self-test` end
+  with an error when the client dropped the Envelope (`capture*()` returned `null`). The self-test has the new delivery
+  values `dropped`, `not_accepted`, `not_confirmed` and `envelope_queued`.
+
+### Deprecated
+
+- `nowo_beacon.usage.token_period: none` is removed in 2.0, not in the next minor version as 1.30.1 said.
+
+### Fixed
+
+- Doctrine instrumentation works with DBAL 3 again.
+- A host with the Monolog handler enabled compiles again when reporting is off or no DSN is set.
+- With `metrics.process: auto`, metrics are exported every `flush_interval` inside a FrankenPHP worker again, not after
+  every request.
+- `capture*()` never throws: with `transport.mode: messenger` and a queue that is down, the exception of the queue
+  reached the application, also from the exception, console and Messenger listeners and the Monolog handler. The Envelope
+  is now dropped with one `error` record (the exception class only) and the method returns `null`. The same holds for an
+  Envelope that cannot be built, such as a user context provider that throws.
+- The commands above printed "sent" when Beacon had refused the Envelope or could not be reached. They print "not sent",
+  "queued" or "not confirmed" (a Beacon client of the application); the exit code stays 0.
+- An error logged or a PHP warning raised while an Envelope is handed over is no longer captured, so a broken queue
+  cannot loop through `monolog_handler`.
+- `server_name` unset: the host name is read when the process runs, not when the container is compiled. An image built
+  on another machine reported the name of the builder in events, metrics (`host.name`), remote Messenger commands and
+  `nowo:beacon:test`. The parameter `nowo.beacon.server_name` still exists (see [UPGRADING.md](UPGRADING.md#unreleased)).
+- Metrics and usage exports: a console command that runs inside a permanent process (started by a Messenger message or
+  inside a FrankenPHP worker) respects `flush_interval` instead of exporting each time it ends.
+
 ## [1.30.1] - 2026-12-23
 
 ### Deprecated

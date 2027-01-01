@@ -7,6 +7,7 @@ namespace Nowo\BeaconBundle\Tests\Unit\Metrics;
 use Nowo\BeaconBundle\Credentials\BeaconCredentialsResolver;
 use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Ingest\IngestPathResolver;
+use Nowo\BeaconBundle\Metrics\FirstFlushDelay;
 use Nowo\BeaconBundle\Metrics\MetricAggregator;
 use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\MetricsExporter;
@@ -51,7 +52,7 @@ final class MetricsExporterTest extends TestCase
      * @param list<int|string|Throwable> $statuses
      * @param 'auto'|'legacy'|'versioned' $mode
      */
-    private function exporter(array $statuses = [], bool $async = false, bool $memory = false, string $dsn = self::DSN, string $mode = 'auto', ?CacheItemPoolInterface $cache = null): MetricsExporter
+    private function exporter(array $statuses = [], bool $async = false, bool $memory = false, string $dsn = self::DSN, string $mode = 'auto', ?CacheItemPoolInterface $cache = null, ?int $backoff = null, ?FirstFlushDelay $firstDelay = null): MetricsExporter
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$statuses): MockResponse {
             $this->requests[] = ['method' => $method, 'url' => $url, 'options' => $options];
@@ -82,6 +83,8 @@ final class MetricsExporterTest extends TestCase
             'beacon-bundle/1.29.0',
             fn (): float => $this->time,
             $cache,
+            $backoff,
+            $firstDelay,
         );
     }
 
@@ -159,6 +162,47 @@ final class MetricsExporterTest extends TestCase
         $this->aggregator->counter('c', 1.0, [], true);
         $this->exporter([], false, false, self::DSN, 'auto', new ArrayAdapter())->flush();
         self::assertCount(2, $this->requests, 'after the interval exports resume');
+    }
+
+    public function testTheBackoffCanDifferFromTheInterval(): void
+    {
+        $exporter = $this->exporter([503], backoff: 200);
+        $flush    = function (float $after) use ($exporter): int {
+            $this->time += $after;
+            $this->aggregator->counter('c', 1.0, [], true);
+            $exporter->flush();
+
+            return count($this->requests);
+        };
+
+        self::assertSame(1, $flush(0));
+        self::assertSame(1, $flush(199), 'longer than the 60 s interval');
+        self::assertSame(2, $flush(1));
+    }
+
+    public function testTheFirstExportIsDelayedByTheInjectedDelayThenFollowsTheInterval(): void
+    {
+        $exporter = $this->exporter(firstDelay: new FirstFlushDelay(static fn (int $min, int $max): int => 7));
+
+        self::assertFalse($exporter->flushIfDue());
+        $this->time += 6;
+        self::assertFalse($exporter->flushIfDue());
+        ++$this->time;
+        self::assertTrue($exporter->flushIfDue());
+        $this->time += 59;
+        self::assertFalse($exporter->flushIfDue());
+        ++$this->time;
+        self::assertTrue($exporter->flushIfDue());
+    }
+
+    public function testWithoutADelayTheFirstExportWaitsOneInterval(): void
+    {
+        $exporter = $this->exporter();
+
+        $this->time += 59;
+        self::assertFalse($exporter->flushIfDue());
+        ++$this->time;
+        self::assertTrue($exporter->flushIfDue());
     }
 
     public function testThePauseIsPerBeaconTarget(): void

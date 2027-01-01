@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\BeaconBundle\Command;
 
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
+use Nowo\BeaconBundle\Client\Delivery;
 use Nowo\BeaconBundle\Client\QueueSnapshotCapableInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -113,10 +114,9 @@ final class MessengerReportCommand extends Command
             return Command::SUCCESS;
         }
 
-        $eventId = $this->client->captureQueueSnapshot($transports);
-        $io->success('Queue snapshot sent' . ($eventId !== null ? ' (event ' . $eventId . ').' : '.'));
+        $delivery = Delivery::of($this->client, static fn (QueueSnapshotCapableInterface $client): ?string => $client->captureQueueSnapshot($transports));
 
-        return Command::SUCCESS;
+        return DeliveryOutput::report($io, 'Queue snapshot', $delivery);
     }
 
     /**

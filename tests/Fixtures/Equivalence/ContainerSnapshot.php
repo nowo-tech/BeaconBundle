@@ -25,23 +25,24 @@ use function ksort;
  */
 final class ContainerSnapshot
 {
-    /** Configurations compared with 1.24.1. */
+    /** Configurations compared with 1.24.1. `transport.pause` (1.31, on by default) is off: then nothing of it is wired. */
     public const CONFIGS = [
         'literal_dsn' => [[
             'dsn'         => 'https://pubkey:fixture-secret@beacon.example.invalid:9444/5',
             'environment' => 'prod',
             'server_name' => 'host-1',
+            'transport'   => ['pause' => false],
         ]],
         'env_dsn_messenger_remote_retry' => [[
             'dsn'         => '%env(default::BEACON_DSN)%',
             'server_name' => 'host-1',
-            'transport'   => ['mode' => 'messenger'],
+            'transport'   => ['mode' => 'messenger', 'pause' => false],
             'messenger'   => ['remote_retry' => ['enabled' => true, 'worker_key' => '%env(default::BEACON_WORKER_KEY)%']],
         ]],
         'async_self_test_http' => [[
             'dsn'         => 'https://pubkey:fixture-secret@beacon.example.invalid/5',
             'server_name' => 'host-1',
-            'transport'   => ['mode' => 'async'],
+            'transport'   => ['mode' => 'async', 'pause' => false],
             'self_test'   => ['http' => ['enabled' => true]],
         ]],
         'empty_dsn' => [[

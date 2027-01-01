@@ -22,7 +22,7 @@ interface BeaconClientInterface
      * @param array<string, mixed> $extra
      * @param list<string>|null $fingerprint
      *
-     * @return string|null Event id when accepted by the local builder (null when disabled)
+     * @return string|null Event id when accepted by the local builder (null when disabled or dropped)
      */
     public function captureException(Throwable $throwable, array $extra = [], ?array $fingerprint = null): ?string;
 
@@ -32,7 +32,7 @@ interface BeaconClientInterface
      * @param array<string, mixed> $extra
      * @param list<string>|null $fingerprint
      *
-     * @return string|null Event id when accepted by the local builder (null when disabled)
+     * @return string|null Event id when accepted by the local builder (null when disabled or dropped)
      */
     public function captureMessage(
         string $message,
@@ -65,7 +65,7 @@ interface BeaconClientInterface
      * }> $spans
      * @param array<string, mixed> $extra
      *
-     * @return string|null Event id when accepted by the local builder (null when disabled)
+     * @return string|null Event id when accepted by the local builder (null when disabled or dropped)
      */
     public function captureTransaction(
         string $transactionName,

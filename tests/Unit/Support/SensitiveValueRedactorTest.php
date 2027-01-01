@@ -282,7 +282,8 @@ final class SensitiveValueRedactorTest extends TestCase
         self::assertSame(SensitiveValueRedactor::REDACTION_FAILED, SensitiveValueRedactor::redactMessage('DB_PASSWORD=' . $secret . ' and more text'));
         self::assertSame(['user' => SensitiveValueRedactor::FILTERED], SensitiveValueRedactor::redactMap(['user' => $secret]));
         self::assertSame(SensitiveValueRedactor::REDACTION_FAILED, SensitiveValueRedactor::redactValue('mysql://app:' . $secret . '@db/app'));
-        self::assertStringNotContainsString($secret, SensitiveValueRedactor::redactQueryString('page=' . $secret));
+        // Not assertStringNotContainsString(): the constraint of PHPUnit 10.0 runs a regex of its own, which fails here.
+        self::assertFalse(str_contains(SensitiveValueRedactor::redactQueryString('page=' . $secret), $secret));
     }
 
     /**

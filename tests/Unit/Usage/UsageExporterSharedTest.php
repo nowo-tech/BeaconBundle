@@ -21,16 +21,20 @@ use Nowo\BeaconBundle\Usage\UsageWindow;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
+use ReflectionMethod;
+use ReflectionParameter;
 use RuntimeException;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function array_column;
+use function array_map;
 use function array_shift;
 use function bin2hex;
 use function glob;
 use function hash;
+use function in_array;
 use function is_dir;
 use function json_decode;
 use function random_bytes;
@@ -69,6 +73,11 @@ final class UsageExporterSharedTest extends TestCase
     protected function setUp(): void
     {
         $this->base = sys_get_temp_dir() . '/nowo-beacon-shared-' . bin2hex(random_bytes(6));
+        $parameters = array_map(static fn (ReflectionParameter $parameter): string => $parameter->getName(), (new ReflectionMethod(ArrayAdapter::class, '__construct'))->getParameters());
+        if (!in_array('clock', $parameters, true)) {
+            self::markTestSkipped('ArrayAdapter takes a clock since symfony/cache 7.2.');
+        }
+
         // The shared pause item expires on the test clock.
         $this->cache = new ArrayAdapter(clock: new class($this->time) implements ClockInterface {
             public function __construct(private float &$time)

@@ -109,7 +109,7 @@ final class CheckoutController
 }
 ```
 
-Manual APIs return the locally generated event id or `null` when the client is disabled.
+Manual APIs return the locally generated event id or `null` when the client is disabled or the Envelope was dropped (`before_send`, or it could not be built or queued). They never throw (1.31+).
 
 With default `send.stacktrace: true`, `captureMessage()` includes a current PHP stacktrace and `culprit` (no `Throwable` required). When source files are readable, frames may also include `abs_path` and ≈5 lines of source context. With `send.stack_vars: true`, frames also include `vars` (serialized call arguments; opt-in PII). With `send.request: true`, HTTP events also attach `request` / `contexts.request` when a request is active.
 
@@ -737,7 +737,7 @@ Inject `Nowo\BeaconBundle\SelfTest\BeaconSelfTest` (autowirable by class):
 $status = $selfTest->status();              // enabled, origin, project_id, error, listeners{…}, messenger_bus
 $selfTest->assertReady();                   // throws SelfTestUnavailableException with a clear message
 $result = $selfTest->run($kind);            // uncaught kinds throw — let them propagate
-$result->runToken; $result->eventId; $result->delivery; // sent | warning_handler | queued | inline
+$result->runToken; $result->eventId; $result->delivery; // sent | warning_handler | queued | inline | envelope_queued | not_confirmed | not_accepted | dropped
 BeaconSelfTest::UNCAUGHT_KINDS; BeaconSelfTest::RETURNING_KINDS; BeaconSelfTest::TAG;
 ```
 

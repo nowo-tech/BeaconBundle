@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "abb2ae32817570f4c8b993e6420d734f",
+    "content-hash": "5e2d56279ad39eaf700cadab131661f3",
     "packages": [
         {
             "name": "nowo-tech/beacon-php",

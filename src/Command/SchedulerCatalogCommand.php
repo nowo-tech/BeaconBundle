@@ -6,6 +6,7 @@ namespace Nowo\BeaconBundle\Command;
 
 use Nowo\BeaconBundle\Client\BeaconClientInterface;
 use Nowo\BeaconBundle\Client\CheckInCapableInterface;
+use Nowo\BeaconBundle\Client\Delivery;
 use Nowo\BeaconBundle\Scheduler\ScheduleCatalogBuilder;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -114,10 +115,9 @@ final class SchedulerCatalogCommand extends Command
             return Command::SUCCESS;
         }
 
-        $eventId = $this->client->captureScheduleCatalog($catalog);
-        $io->success('Schedule catalog sent' . ($eventId !== null ? ' (event ' . $eventId . ').' : '.'));
+        $delivery = Delivery::of($this->client, static fn (CheckInCapableInterface $client): ?string => $client->captureScheduleCatalog($catalog));
 
-        return Command::SUCCESS;
+        return DeliveryOutput::report($io, 'Schedule catalog', $delivery);
     }
 
     /**

@@ -25,6 +25,7 @@
   - [W-08 — Scope carried over between Messenger messages and console commands without the resetter (Medium)](#w-08--scope-carried-over-between-messenger-messages-and-console-commands-without-the-resetter-medium)
   - [W-09 — Credentials provider cache in a kept-alive kernel (Info, 1.25.0)](#w-09--credentials-provider-cache-in-a-kept-alive-kernel-info-1250)
   - [W-10 — Usage aggregate and outbox in a kept-alive kernel (Info, 1.30.0)](#w-10--usage-aggregate-and-outbox-in-a-kept-alive-kernel-info-1300)
+  - [W-11 — Envelope pause and export timers in a kept-alive kernel (Info, 1.31.0)](#w-11--envelope-pause-and-export-timers-in-a-kept-alive-kernel-info-1310)
 - [Usage recommendations in worker mode](#usage-recommendations-in-worker-mode)
 - [Re-audit triggers](#re-audit-triggers)
 
@@ -131,7 +132,7 @@ Value objects (`BeaconDsn`, `SendOptions`, `TransportResult`, `ConnectionTestRes
 - **Where:** `src/Envelope/EnvelopeTransport.php:87-88` (`timeout` and `max_duration` from `nowo_beacon.timeout`, default 5 s). `src/Instrumentation/TraceableBeaconHttpClient.php:51` calls `getStatusCode()` right after `request()`.
 - **Worker impact:** with `transport.mode: sync` (the default), every captured event holds the worker thread for up to `timeout` if Beacon is slow. With `instrumentation.http_client: true`, every outbound request of the application waits for response headers inside `request()`, so HttpClient's lazy and concurrent behaviour is lost. Both are explicit and bounded; no state leaks.
 - **Recommendation:** use `transport.mode: async` (drained on `kernel.terminate`) or `messenger` in production workers, keep `timeout` low (1-2 s), and cap waiting with FrankenPHP `max_wait_time`.
-- **Retries (1.18+):** `transport.retry` retries 5xx answers. Since 1.19.2 a synchronous send never waits for a `Retry-After` longer than `transport.retry.max_delay_ms` (it gives up instead), so the worst case per event is `timeout` × (`max_retries` + 1) plus the waits, each ≤ `max_delay_ms` and ≤ `timeout`. `async` and `messenger` sends honour a longer `Retry-After`, but every wait also counts against `timeout`, so they hold the worker for at most about `timeout` × (`max_retries` + 1).
+- **Retries (1.18+):** `transport.retry` retries 5xx answers. Since 1.19.2 a synchronous send never waits for a `Retry-After` longer than `transport.retry.max_delay_ms` (it gives up instead), so the worst case per event is `timeout` × (`max_retries` + 1) plus the waits, each ≤ `max_delay_ms` and ≤ `timeout`. While `transport.pause` is on (1.31+, default) `async` and `messenger` sends do the same and pause the destination; with it off they honour a longer `Retry-After`, but every wait also counts against `timeout`, so they hold the worker for at most about `timeout` × (`max_retries` + 1).
 - **Status:** Accepted — timeouts are explicit and configurable; transport choice is a deployment decision.
 
 ### W-06 — Auto HTTP transaction Request leaked across requests without reset (Medium)
@@ -187,6 +188,19 @@ Good patterns observed: every request-scoped service implements `ResetInterface`
   (persistent process, `kernel.reset` between requests keeps only the aggregate, one batch at shutdown),
   `UsageAggregatorTest::testMemoryStaysBoundedUnderAnyTraffic` (100 000 observations on a full aggregate grow memory by
   < 64 KiB). `igor-php`: no new finding.
+
+### W-11 — Envelope pause and export timers in a kept-alive kernel (Info, 1.31.0)
+
+- **Where:** `EnvelopePause` (`transport.pause`, on by default), `BeaconClient::$sending`, `MetricsFlushListener::$inWorker`, first delay of the
+  periodic exporters.
+- **Analysis:** the pause lives in the cache pool (end, growth, failures, dropped count per destination); the service keeps only
+  flags that are true during one call and cleared in `finally` (a fatal error, which runs no `finally`, clears them in
+  the shutdown handler), and one time value: until when a slow or failing cache is left alone.
+  During a cache call Envelopes are dropped, so a cache failure forwarded by the Monolog or PHP warning handler cannot loop. `BeaconClient` has the same kind of flag
+  around the send; the outcome that a command prints is kept in a short-lived copy of it. The listener flag says that a
+  Messenger worker runs in this process and is cleared when it stops. None of it is request, user or tenant data.
+- **Status:** Compatible with scenario B. Tests: `EnvelopePauseTest`, `EnvelopeTransportPauseTest`,
+  `EnvelopePauseIntegrationTest`, `DeliveryTest`, `MetricsListenersTest::testCommandsInsideAPermanentProcessRespectTheInterval`.
 
 ## Usage recommendations in worker mode
 

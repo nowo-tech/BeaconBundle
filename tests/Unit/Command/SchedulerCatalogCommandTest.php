@@ -33,7 +33,7 @@ final class SchedulerCatalogCommandTest extends TestCase
 
         self::assertSame(Command::SUCCESS, $tester->execute([]));
         $display = $tester->getDisplay();
-        self::assertStringContainsString('Schedule catalog sent (event catalog-id).', $display);
+        self::assertStringContainsString('Schedule catalog handed over, not confirmed', $display);
         self::assertStringContainsString('app:reports:nightly', $display);
         self::assertStringContainsString('600 s', $display);
         self::assertStringContainsString('Syncs the product catalog from the ERP.', $display);
@@ -71,15 +71,15 @@ final class SchedulerCatalogCommandTest extends TestCase
         self::assertSame([], $client->catalogs);
     }
 
-    public function testEventIdMayBeNull(): void
+    public function testACatalogThatWasDroppedFailsTheCommand(): void
     {
         $client = $this->createMock(CheckInClient::class);
         $client->method('isEnabled')->willReturn(true);
         $client->expects(self::once())->method('captureScheduleCatalog')->willReturn(null);
         $tester = new CommandTester(new SchedulerCatalogCommand($client, $this->builder(), true));
 
-        self::assertSame(Command::SUCCESS, $tester->execute([]));
-        self::assertStringContainsString('Schedule catalog sent.', $tester->getDisplay());
+        self::assertSame(Command::FAILURE, $tester->execute([]));
+        self::assertStringContainsString('Schedule catalog not sent', $tester->getDisplay());
     }
 
     private function builder(): ScheduleCatalogBuilder

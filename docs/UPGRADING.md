@@ -112,6 +112,63 @@
 
 ## Unreleased
 
+No configuration change is required. These defaults behave differently:
+
+- **Envelopes pause while Beacon cannot take requests** (`transport.pause`, on). Without a connection or
+  after an HTTP 408, 429, 502, 503 or 504, and after three other failures in a row (another 5xx, no answer in time), the
+  Envelopes for that Beacon host and project are dropped for 30 s (doubled at each further pause, 5 minutes at most, or
+  the `Retry-After` of the answer within the same limit). Before, each of them opened its own request.
+  Processes share the pause through `cache.app` or the pool set in `transport.pause.cache`. To keep the former behaviour:
+
+  ```yaml
+  nowo_beacon:
+      transport:
+          pause: false
+  ```
+
+  Before the pause starts, a server that answers 500 to everything gets 5 requests with the default retries (502, 503
+  and 504: 3). This holds for Envelopes sent one after another. Envelopes that start together each keep their retries:
+  N of them cost up to 3 × N requests, as in 1.30.1. That is the case for all captures of one request or command in
+  `async` mode, and for N processes that fail at the same moment: the failures are counted in the cache for all
+  processes together, without a lock. An Envelope that fails is dropped as before, in `messenger` mode too: its message is
+  acknowledged. **If your `cache.app` is on the database, name another pool in `transport.pause.cache`**: each Envelope
+  reads it a few times, on the connection and in the transaction of the application. A cache that fails or is slow raises
+  nothing and Envelopes are sent as in 1.30.1.
+
+  With the pause on, `async` and `messenger` sends do not wait for a `Retry-After` above `transport.retry.max_delay_ms`.
+  `nowo:beacon:test`, `:deploy` and `:self-test` always send, paused or not. A pool that is private to a process
+  (`array`, APCu on the command line) gives a pause per process; one that keeps nothing (`null`) gives none.
+- **`server_name` unset is the machine that runs the process.** The name was read while the container was compiled. An
+  explicit value, `%env()%` included, is used as written. The parameter `nowo.beacon.server_name` still exists: with an
+  explicit name it holds that name; without one it now holds `%env(nowo_beacon_host:server_name)%`, an env placeholder of
+  the bundle's own processor (no environment variable is read). Injected into a service or read from the running
+  container it gives the host name, as before; code that reads it **while the container is compiled** (an extension, a
+  compiler pass) sees the placeholder and must not compare or parse it.
+- **First metrics / usage export of a persistent process**: after a random delay of 1 s to one `flush_interval`, then
+  every `flush_interval`. Commands run inside such a process no longer export each time they end; what is left is sent
+  when the worker stops or the process ends.
+- **`capture*()` never throws.** Until now an exception of the Messenger queue (`transport.mode: messenger`) or of a user
+  context provider reached the code that captured. The Envelope is now dropped, an error is logged and the method
+  returns `null`. If your application catches that exception to report the error elsewhere, or relies on it to stop or
+  to roll back, test the return value for `null` instead. The commands `nowo:beacon:deploy`, `:messenger-report`,
+  `:scheduler-catalog` and `:self-test` still end with an error then; a client of your own (`BeaconClientInterface`)
+  must return an event id for what it sent, because `null` now makes them fail. `:self-test` also ends with an error
+  when `before_send` drops its event (no log record then). With a queue on your own database
+  connection read [Messenger mode on the application's database](PERFORMANCE.md#messenger-mode-on-the-applications-database).
+- **Commands say what happened.** `nowo:beacon:deploy`, `:messenger-report`, `:scheduler-catalog` and `:self-test` printed
+  "sent" also when Beacon refused the Envelope or could not be reached. They now print "not sent" (exit code 0, as
+  before), with `transport.mode: messenger` "queued", and with a Beacon client of your own (a decorator) "not
+  confirmed". With `transport.mode: async` they wait for the answer. Adapt a
+  script that reads their text. The self-test endpoint has the new `delivery` values `envelope_queued`,
+  `not_confirmed`, `not_accepted` and `dropped`. While workers of 1.30.1 still run, a queued deploy logs one PHP deprecation in them (an unknown
+  property); it is sent.
+- `debug:container --env-vars` lists `server_name` as an unset variable when the option is left out; it is not an error.
+
+`usage.token_period: none` keeps working in every 1.x version; it is removed in 2.0.
+
+`BeaconClient`, `BeaconClientFactory`, `BeaconConnectionTester`, `EnvelopeTransport`, `MessengerEnvelopeTransport`,
+`SendBeaconEnvelopeMessage`, `SendBeaconEnvelopeMessageHandler`, `MetricsExporter` and `UsageExporter` got optional constructor arguments at the end; existing calls keep working and have no pause.
+
 ## To 1.30.1
 
 From **1.30.0**:
@@ -121,7 +178,7 @@ composer update nowo-tech/beacon-bundle
 ```
 
 - `nowo_beacon.usage.token_period: none` is deprecated (a deprecation notice is triggered when it is set) and will be
-  removed in the next minor version. Remove the setting, or set `month` (the default). Tokens then change every UTC
+  removed in 2.0. Remove the setting, or set `month` (the default). Tokens then change every UTC
   month, so a distinct count of people across months is no longer possible.
 
 ## To 1.30.0
@@ -217,7 +274,7 @@ No configuration change is required. Behaviour changes:
   `EnvelopeTransport`-only methods must check the type.
 - With `messenger.remote_retry.enabled`, `--check-only` also checks `BEACON_WORKER_KEY` under the same policy.
 
-Recommended setup (core-nowo):
+Recommended setup for the host application:
 
 ```yaml
 # config/packages/nowo_beacon.yaml

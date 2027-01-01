@@ -25,6 +25,8 @@ final class ConfigurationTest extends TestCase
         self::assertTrue($config['verify_peer']);
         self::assertSame(5.0, $config['timeout']);
         self::assertSame('sync', $config['transport']['mode']);
+        self::assertSame(['enabled' => true, 'cache' => 'cache.app'], $config['transport']['pause']);
+        self::assertSame(['enabled' => false, 'cache' => 'cache.app'], (new Processor())->processConfiguration(new Configuration(), [['transport' => ['pause' => false]]])['transport']['pause']);
         self::assertSame([
             'max_retries'  => 2,
             'delay_ms'     => 500,

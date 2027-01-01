@@ -22,7 +22,7 @@ use Throwable;
  * Breadcrumbs and tags go to the shared buffers directly (no credentials read). Nothing here holds request data: the
  * inner client is keyed by the credentials generation only.
  */
-final class ResolvingBeaconClient implements BeaconClientInterface, QueueSnapshotCapableInterface, DeployCapableInterface, CheckInCapableInterface
+final class ResolvingBeaconClient implements BeaconClientInterface, QueueSnapshotCapableInterface, DeployCapableInterface, CheckInCapableInterface, ReportsDeliveryInterface
 {
     private ?BeaconClientInterface $inner = null;
 
@@ -149,6 +149,37 @@ final class ResolvingBeaconClient implements BeaconClientInterface, QueueSnapsho
     public function clearTags(): void
     {
         $this->scope?->clearTags();
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function deliver(Closure $capture, bool $ignorePause = false): Delivery
+    {
+        $inner = $this->inner();
+
+        return $inner instanceof ReportsDeliveryInterface ? $inner->deliver($capture, $ignorePause) : new Delivery(null, Delivery::DROPPED);
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function liftPause(): void
+    {
+        $inner = $this->inner();
+        if ($inner instanceof ReportsDeliveryInterface) {
+            $inner->liftPause();
+        }
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function forgetInterruptedSend(): void
+    {
+        if ($this->inner instanceof ReportsDeliveryInterface) {
+            $this->inner->forgetInterruptedSend();
+        }
     }
 
     /**

@@ -21,7 +21,7 @@
 - **Keep `verify_peer: true` in production**. Disabling TLS verification is acceptable only for local development against self-signed certificates. The bundle passes `verify_peer` / `verify_host` explicitly on every request, so a host-wide `framework.http_client` `verify_peer: false` does not apply to Beacon traffic.
 - **Review the exception listener scope**. With `register_error_listener: true`, uncaught HTTP exceptions are reported automatically. If a class should never be reported, add it to `ignore_exceptions`.
 - **Use least-privilege Beacon projects**. Generate DSNs per environment or per application when possible so rotation and incident response stay simple.
-- **Expect HTTP 429 under load**. Symfony Beacon rate-limits ingest per project (`Retry-After`). The bundle logs the limit and does not retry 4xx answers; only 5xx answers are retried (`transport.retry`, bounded, see [CONFIGURATION](CONFIGURATION.md#retries-on-beacon-server-errors)).
+- **Expect HTTP 429 under load**. Symfony Beacon rate-limits ingest per project (`Retry-After`). The bundle logs the limit and does not retry 4xx answers; only 5xx answers are retried (`transport.retry`, bounded, see [CONFIGURATION](CONFIGURATION.md#retries-on-beacon-server-errors)). Since 1.31 a 429 also [pauses](CONFIGURATION.md#pause-while-beacon-cannot-take-requests-131) the Envelopes for its `Retry-After`, at most 5 minutes.
 - **Put the final Beacon URL in the DSN**. Redirects are never followed (`max_redirects: 0`), so a DSN pointing at a redirecting URL (e.g. `http://` → `https://`) fails instead of sending the credentials elsewhere.
 
 ## Attack surface and threat model

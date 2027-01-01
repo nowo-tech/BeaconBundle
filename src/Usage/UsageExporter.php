@@ -11,6 +11,7 @@ use Nowo\BeaconBundle\Client\ClientUserAgent;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
 use Nowo\BeaconBundle\Envelope\ExplicitTlsHttpClient;
 use Nowo\BeaconBundle\Ingest\IngestPaths;
+use Nowo\BeaconBundle\Metrics\FirstFlushDelay;
 use Nowo\BeaconBundle\Metrics\MetricsDsnSource;
 use Nowo\BeaconBundle\Metrics\PeriodicExporterInterface;
 use Nowo\BeaconBundle\Usage\Spool\UsageSpoolInterface;
@@ -133,6 +134,7 @@ final class UsageExporter implements PeriodicExporterInterface
     /**
      * @param string $deployMarker part of the pause cache key, so that a deploy (new release or directory) starts again
      * @param (Closure(): float)|null $now Unix time in seconds; injectable for tests
+     * @param FirstFlushDelay|null $firstDelay delay of the first {@see flushIfDue()}; null = one `$flushInterval`
      */
     public function __construct(
         private readonly UsageAggregator $aggregator,
@@ -150,12 +152,17 @@ final class UsageExporter implements PeriodicExporterInterface
         private readonly bool $gzip = true,
         private readonly ?UsageSpoolInterface $spool = null,
         private readonly int $minInterval = 60,
+        ?FirstFlushDelay $firstDelay = null,
     ) {
         $this->httpClient = new ExplicitTlsHttpClient($httpClient, $verifyPeer);
         $this->clientName = $clientName ?? ClientUserAgent::resolve();
         $this->now        = $now ?? static fn (): float => microtime(true);
         // @igor-ignore - Process-level export timer of the intentionally shared aggregate.
         $this->lastFlushAt = ($this->now)();
+        if ($firstDelay instanceof FirstFlushDelay) {
+            // @igor-ignore - Process-level export timer of the intentionally shared aggregate.
+            $this->lastFlushAt -= $this->flushInterval - $firstDelay->seconds($this->flushInterval);
+        }
     }
 
     public function flushIfDue(): bool

@@ -20,6 +20,7 @@ use Nowo\BeaconBundle\Dsn\BeaconDsnParser;
 use Nowo\BeaconBundle\Dsn\DsnPolicyReporter;
 use Nowo\BeaconBundle\Envelope\AsyncEnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeBuilder;
+use Nowo\BeaconBundle\Envelope\EnvelopePause;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransport;
 use Nowo\BeaconBundle\Envelope\EnvelopeTransportInterface;
 use Nowo\BeaconBundle\Envelope\MessengerEnvelopeTransport;
@@ -64,6 +65,7 @@ final class BeaconClientFactory
         private readonly ?HttpClientInterface $syncHttpClient = null,
         ?IngestPathResolver $ingestPaths = null,
         ?DsnPolicyReporter $dsnPolicy = null,
+        private readonly ?EnvelopePause $pause = null,
     ) {
         $this->ingestPaths = $ingestPaths ?? new IngestPathResolver();
         $this->dsnPolicy   = $dsnPolicy ?? new DsnPolicyReporter();
@@ -103,6 +105,7 @@ final class BeaconClientFactory
             $timeout,
             $this->logger,
             ingestPaths: $this->ingestPaths,
+            pause: $this->pause,
         );
     }
 
@@ -155,7 +158,8 @@ final class BeaconClientFactory
         $parsed  = $this->parser->parse(trim((string) $dsn));
         $builder = $this->envelopeBuilder($environment, $release, $serverName, $send);
         // `sync` blocks the caller, so it uses the client whose Retry-After wait is bounded (REQ-RUNTIME-001);
-        // `async` and `messenger` send in the background and keep honouring the full Retry-After.
+        // `async` and `messenger` send in the background and honour the full Retry-After, unless the pause
+        // (`transport.pause`) drops the Envelope first.
         $sync = new EnvelopeTransport(
             $transportMode === 'sync' ? ($this->syncHttpClient ?? $this->httpClient) : $this->httpClient,
             $parsed,
@@ -163,6 +167,7 @@ final class BeaconClientFactory
             $timeout,
             $this->logger,
             ingestPaths: $this->ingestPaths,
+            pause: $this->pause,
         );
         $transport = $this->wrapTransport($sync, $transportMode);
 
@@ -174,6 +179,8 @@ final class BeaconClientFactory
             $this->scope,
             $this->spanBuffer,
             $beforeSend,
+            $this->logger,
+            $this->pause,
         );
     }
 
@@ -223,6 +230,8 @@ final class BeaconClientFactory
                 $this->scope,
                 $this->spanBuffer,
                 $beforeSend,
+                $this->logger,
+                $this->pause,
             );
         };
 
@@ -257,7 +266,7 @@ final class BeaconClientFactory
         return new RotatingEnvelopeTransport(
             $credentials,
             $dsn,
-            fn (BeaconDsn $target): EnvelopeTransport => new EnvelopeTransport($http, $target, $verifyPeer, $timeout, $this->logger, ingestPaths: $this->ingestPaths),
+            fn (BeaconDsn $target): EnvelopeTransport => new EnvelopeTransport($http, $target, $verifyPeer, $timeout, $this->logger, ingestPaths: $this->ingestPaths, pause: $this->pause),
             $resolver,
             $this->logger,
         );
@@ -326,6 +335,6 @@ final class BeaconClientFactory
             return $this->wrapAsync($sync, $onUnauthorized);
         }
 
-        return new MessengerEnvelopeTransport($this->messageBus, $sync->getDsn());
+        return new MessengerEnvelopeTransport($this->messageBus, $sync->getDsn(), $this->pause);
     }
 }

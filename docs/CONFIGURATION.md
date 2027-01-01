@@ -16,6 +16,7 @@
 - [Ingest paths (versioned, legacy fallback)](#ingest-paths-versioned-legacy-fallback)
 - [Timeout hierarchy (REQ-RUNTIME-001)](#timeout-hierarchy-req-runtime-001)
 - [Retries on Beacon server errors](#retries-on-beacon-server-errors)
+- [Pause while Beacon cannot take requests (1.31+)](#pause-while-beacon-cannot-take-requests-131)
   - [`send.*` context switches](#send-context-switches)
 - [Translations](#translations)
 - [Important behavior](#important-behavior)
@@ -67,6 +68,7 @@ nowo_beacon:
     metrics:                           # 1.29+: OTLP/HTTP protobuf metrics exporter (off by default)
         enabled: false
         flush_interval: 60             # seconds, persistent processes
+        # backoff: 60                  # 1.31+: seconds without exports after a failed one (default: flush_interval)
         process: auto                  # auto | persistent | classic
         instruments: { http_server: true, messenger: true, doctrine: true, process_memory: true, scheduler: true }
         attributes: []                 # allowlist for BeaconMetrics attribute keys
@@ -74,7 +76,7 @@ nowo_beacon:
         max_series: 500
     environment: '%kernel.environment%'
     release: '%env(string:default::BEACON_RELEASE)%'
-    server_name: null
+    server_name: null                  # null = host name of the machine that runs the process (read at runtime, 1.31+)
     verify_peer: true
     timeout: 5.0
     ingest_paths: auto   # auto | versioned | legacy
@@ -84,6 +86,7 @@ nowo_beacon:
     instance_settings_bridge: false    # 1.25+: DSN / worker key in the "beacon" InstanceSettings section
     transport:
         mode: sync   # sync | async | messenger
+        pause: true  # 1.31+: drop Envelopes for a while when Beacon cannot take requests (false = off)
         retry:       # Beacon answered 5xx → wait and retry (0 retries = off)
             max_retries: 2
             delay_ms: 500
@@ -171,10 +174,12 @@ nowo_beacon:
 | `timeout` | `5.0` | HTTP timeout in seconds. See [Timeout hierarchy](#timeout-hierarchy-req-runtime-001). |
 | `ingest_paths` | `auto` | Which Beacon ingest paths are called. `auto`: the versioned `/api/ingest/v1/…` path first, once more on the legacy path after a 404 / 405 (older Beacon), remembered per Beacon target (origin + project id). `versioned`: always the versioned paths (Beacon ≥ 1.147). `legacy`: always the unversioned paths. See [Ingest paths](#ingest-paths-versioned-legacy-fallback). |
 | `transport.mode` | `sync` | `sync` blocks on HTTP; `async` finalizes on terminate; `messenger` queues via Symfony Messenger (`SendBeaconEnvelopeMessage`). Without a message bus, `messenger` falls back to `async`. |
+| `transport.pause.enabled` | `true` | 1.31+: after a failure that says Beacon cannot take requests, drop the Envelopes of that destination for 30 s … 5 minutes instead of opening one request each. Worst case per pause and process with the default retries: **1 request** on 408 and 429, **3** (1 + `max_retries`) on 502, 503 and 504, **5** when the server answers 500 to everything and Envelopes are sent one after another. Without a connection: 1 to 3 attempts. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
+| `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. |
 | `transport.retry.max_retries` | `2` | Extra attempts when Beacon answers with one of `transport.retry.status_codes` (0 … 10; `0` disables retries). Applies to `sync`, `async` and the Messenger handler. See [Retries](#retries-on-beacon-server-errors). |
 | `transport.retry.delay_ms` | `500` | Wait before the first retry, in milliseconds. |
 | `transport.retry.multiplier` | `2.0` | Factor applied to the wait before each further retry (≥ 1.0): 500 ms, 1 s, 2 s, … |
-| `transport.retry.max_delay_ms` | `5000` | Upper bound of a single wait (`0` = no bound). In `sync` mode a `Retry-After` above it ends the retries instead of being waited for. |
+| `transport.retry.max_delay_ms` | `5000` | Upper bound of a single wait (`0` = no bound). In `sync` mode, and in every mode while `transport.pause` is on, a `Retry-After` above it ends the retries instead of being waited for. |
 | `transport.retry.jitter` | `0.1` | Random variation of each wait (0.0–1.0), so many apps do not retry in lockstep after a Beacon restart. |
 | `transport.retry.status_codes` | `[500, 502, 503, 504]` | Beacon responses (500 … 599) that are retried. 4xx (bad DSN, 401/403, 413, 429) are never retried. |
 | `register_error_listener` | `true` | Registers the automatic `kernel.exception` listener. |
@@ -380,6 +385,8 @@ available, so its behaviour cannot depend on a database read.
 | `timeout` | float (≥ 0.1, s) | `5.0` | no | yes | time limit of a send |
 | `ingest_paths` | enum | `auto` | no | yes | which paths of the server are called; needed for the first report |
 | `transport.mode` | enum | `sync` | no | yes | compile-time wiring: which transport is built |
+| `transport.pause.enabled` | bool | `true` | no | yes | compile-time wiring: whether the shared pause exists |
+| `transport.pause.cache` | string (service id) | `cache.app` | no | yes | compile-time wiring: which pool is injected |
 | `transport.retry.max_retries`, `.delay_ms`, `.multiplier`, `.max_delay_ms`, `.jitter`, `.status_codes` | int (0–10) / int (≥ 0) / float (≥ 1) / int (≥ 0) / float (0–1) / list of int (500–599) | `2` / `500` / `2.0` / `5000` / `0.1` / `[500, 502, 503, 504]` | no | yes | limits of the retries |
 | `register_error_listener`, `register_console_listener`, `register_messenger_listener`, `register_fatal_handler`, `register_php_warning_handler` | bool | `true` | no | yes | compile-time wiring: which listeners and handlers exist |
 | `ignore_exceptions`, `ignore_http_client_errors`, `ignore_paths` | list / bool / list | `[]` / `false` / `IgnoredRequestPath::DEFAULTS` | no | yes | which errors are reported; it must work while the database fails |
@@ -406,7 +413,7 @@ available, so its behaviour cannot depend on a database read.
 | `metrics.enabled`, `.process` | bool / enum | `false` / `auto` | no | yes | compile-time wiring: whether the exporter exists and when it exports |
 | `metrics.instruments.http_server`, `.messenger`, `.doctrine`, `.process_memory`, `.scheduler` | bool | `true` | no | yes | compile-time wiring: which instruments exist |
 | `metrics.attributes` | list | `[]` | no | yes | **security control**: the only attribute names that may leave the application |
-| `metrics.flush_interval`, `.timeout`, `.max_series` | int (1–3600, s) / float (≥ 0.1, s) / int (1–10000) | `60` / `2.0` / `500` | no | yes | rate, time and memory limits |
+| `metrics.flush_interval`, `.backoff`, `.timeout`, `.max_series` | int (1–3600, s) / int (1–3600, s) / float (≥ 0.1, s) / int (1–10000) | `60` / one `flush_interval` / `2.0` / `500` | no | yes | rate, time and memory limits |
 | `usage.enabled`, `.people` | bool | `false` | no | yes | **security control**: whether requests, and people as tokens, are counted |
 | `usage.key` | string\|null | `null` | **yes** | yes | signing key of this system: it makes the tokens that stand for people |
 | `usage.token_period` | enum | `month` | no | yes | **security control**: how long two tokens of one person can be linked |
@@ -426,7 +433,8 @@ export is dropped and logged once per `flush_interval`, with the HTTP status or 
 | Setting | Type | Default | Notes |
 |---|---|---|---|
 | `metrics.enabled` | bool | `false` | Master switch. |
-| `metrics.flush_interval` | int, 1-3600 | `60` | Seconds between exports in a persistent process. |
+| `metrics.flush_interval` | int, 1-3600 | `60` | Seconds between exports in a persistent process. The first one comes after a random delay of at most this long (1.31+). Commands that run inside the process respect it too. |
+| `metrics.backoff` | int, 1-3600 | one `flush_interval` | 1.31+: seconds without exports after a failed one; what is measured meanwhile is discarded. |
 | `metrics.process` | `auto` \| `persistent` \| `classic` | `auto` | `auto` treats a FrankenPHP worker (`FRANKENPHP_WORKER`) as persistent; classic processes export after every response / command. |
 | `metrics.instruments.*` | bool | `true` | `http_server`, `messenger`, `doctrine`, `process_memory`, `scheduler`. |
 | `metrics.attributes` | list of keys | `[]` | Allowlist for `BeaconMetrics` attributes (`[a-z][a-z0-9_.]*`). |
@@ -475,7 +483,7 @@ Names match `[A-Za-z][A-Za-z0-9_.-]{0,127}`; counters take non-negative values. 
 - **Worker mode.** The aggregate is the only state kept across requests; per-request state (timers, the Doctrine query
   count) lives in services reset by `kernel.reset`. Nothing touches the host EntityManager. Exports start after the
   response is sent.
-- **An unreachable Beacon costs one short attempt per interval.** Exports use a client without retries (the undecorated `http_client.transport` when `framework.http_client.retry_failed` is set) and `metrics.timeout` (2 s). After a failed export no export is attempted for one `flush_interval`: a persistent process remembers it in memory, classic processes in a small `cache.app` item keyed per Beacon host and project (the window is discarded meanwhile, so memory stays bounded).
+- **An unreachable Beacon costs one short attempt per interval.** Exports use a client without retries (the undecorated `http_client.transport` when `framework.http_client.retry_failed` is set) and `metrics.timeout` (2 s). After a failed export no export is attempted for `metrics.backoff` seconds (one `flush_interval` by default): a persistent process remembers it in memory, classic processes in a small `cache.app` item keyed per Beacon host and project (the window is discarded meanwhile, so memory stays bounded).
 - **Credentials.** The same `X-Beacon-Auth` header as the Envelope transport; redirects are never followed; the
   credentials never appear in logs. With a `credentials_provider`, the exporter follows rotations.
 - **No extra database work.** The query counter only increments an integer; no SQL text or parameter is read.
@@ -574,12 +582,106 @@ When raising `timeout`, raise PHP `max_execution_time` and Caddy `servers.timeou
 
 When Beacon answers an Envelope POST with a server error (`transport.retry.status_codes`, default 500 / 502 / 503 / 504), the bundle waits and sends the same Envelope again, up to `transport.retry.max_retries` times. The wait grows with each attempt — `delay_ms` × `multiplier`ⁿ, bounded by `max_delay_ms` and varied by `jitter` — and a `Retry-After` header from Beacon takes precedence. Only the last response is logged (`Beacon ingest rejected envelope.`).
 
-- Not retried: 4xx responses and transport errors (DNS, refused connection, timeout) — a Beacon that is down does not multiply the time spent per send.
+- Not retried: 4xx responses and transport errors after a connection (a timeout, for example). Without a connection it depends on the HTTP client: Symfony's `RetryableHttpClient` repeats an attempt whose client reports an empty `primary_ip`, without asking the bundle, up to `max_retries` times. That is so for a host name that does not resolve; see [attempts without a connection](#pause-while-beacon-cannot-take-requests-131).
 - Safe to repeat: Beacon stores one event per `event_id` and project, so a retry after a 500 that was in fact stored does not duplicate the event.
-- Long `Retry-After` in `sync` mode: a synchronous send never waits longer than `max_delay_ms` for one retry. When `Retry-After` asks for more (for example a 503 with `Retry-After: 300`), the send is not retried — it returns at once and the rejection is logged — so a struggling Beacon cannot stall the request or worker thread. A `Retry-After` within the bound is honoured. `max_delay_ms: 0` removes the bound (and waits for any `Retry-After`). In `async` and `messenger` mode a `Retry-After` above `max_delay_ms` is still honoured, but every wait also counts against the request's idle `timeout`: a wait longer than `timeout` ends the send with an idle-timeout error, so a background send holds the worker (or the `kernel.terminate` phase) for at most about (`max_retries` + 1) × `timeout`. Note that `transport.mode: messenger` without a transport routing for `SendBeaconEnvelopeMessage` sends inline in the request, with this background behaviour.
+- Long `Retry-After` in `sync` mode: a synchronous send never waits longer than `max_delay_ms` for one retry. When `Retry-After` asks for more (for example a 503 with `Retry-After: 300`), the send is not retried — it returns at once and the rejection is logged — so a struggling Beacon cannot stall the request or worker thread. A `Retry-After` within the bound is honoured. `max_delay_ms: 0` removes the bound (and waits for any `Retry-After`). Since 1.31 `async` and `messenger` sends follow the same rule while `transport.pause` is on. With the pause off, a `Retry-After` above `max_delay_ms` is still honoured there, but every wait also counts against the request's idle `timeout`: a wait longer than `timeout` ends the send with an idle-timeout error, so a background send holds the worker (or the `kernel.terminate` phase) for at most about (`max_retries` + 1) × `timeout`. Note that `transport.mode: messenger` without a transport routing for `SendBeaconEnvelopeMessage` sends inline in the request, with this background behaviour.
 - Where the wait happens: in `sync` mode inside the request that reports; in `async` mode on `kernel.terminate` / `console.terminate` (after the response is sent); in `messenger` mode in the worker. Worst case per send: (`max_retries` + 1) × `timeout` for the attempts plus `max_retries` waits, each at most `max_delay_ms` (a backoff or an honoured `Retry-After`) and at most `timeout`; with the defaults (`timeout` 5 s, 2 retries, `max_delay_ms` 5000) that is under 25 s, and 15 s + 1.5 s when Beacon sends no `Retry-After`. In `sync` mode under FrankenPHP / FPM keep that sum inside the [timeout hierarchy](#timeout-hierarchy-req-runtime-001), or lower `max_retries`.
 
 Built with Symfony's `RetryableHttpClient` + `GenericRetryStrategy` around `http_client` (service `nowo.beacon.ingest_http_client` for `async` / `messenger`, `nowo.beacon.ingest_http_client.sync` with the bounded `Retry-After` for `sync`), used only for Envelope ingest; `nowo:beacon:test` and remote Messenger commands keep the plain client.
+
+## Pause while Beacon cannot take requests (1.31+)
+
+Without a pause every Envelope opens a request, also when the last ones failed: each waits for its own timeout. With
+`transport.pause` (on by default, every `transport.mode`) they stop for a while.
+
+| Outcome of a request | Effect |
+|---|---|
+| No connection (refused, DNS, TLS, connect timeout) | starts a pause at once |
+| HTTP 408, 429, 502, 503, 504 | starts a pause at once |
+| HTTP 500 and any other 5xx; the request was sent and no answer came in time | counts; the third in a row starts a pause |
+| HTTP 2xx | the count is 0 again; after a pause, the next one lasts 30 s again |
+| Other answers (3xx, 400, 401, 403, 404, 413, 422, …) | none: they concern the Envelope, the DSN or the URL, not the capacity of the server |
+
+- **Why a count**: a 500 or a slow answer may come from one Envelope that the server cannot process. It must not stop
+  the others, so any accepted Envelope of any process clears the count. "In a row" means all processes together, one
+  failure per Envelope (after its [retries](#retries-on-beacon-server-errors)), none older than 5 minutes. When an
+  application sends nothing but such Envelopes, the third one does pause.
+- **Slow answer or no connection**: the HTTP client reports both as a timeout. The bundle looks at whether the request
+  left: with the curl client, the bytes sent (a TLS failure is "no connection"); with other clients, the connect time.
+- **Length**: 30 s, then 60, 120, 240 and 300 s at each further pause. A `Retry-After` header (seconds or HTTP date)
+  replaces the length, from 1 s to 300 s; a longer one is cut to 300 s.
+- **Meanwhile** Envelopes are dropped at once: nothing waits, nothing is stored for later, and a Messenger consumer
+  acknowledges the message and goes on. When the time is over, the next Envelope is sent as usual. In `async` mode the
+  answers are read at the end of the request or command, so the Envelopes started before that have all opened their
+  request, with its retries.
+- **Two processes at the same moment** (there is no lock, PSR-6 has no atomic counter):
+  - two failures stored together may count as one: the pause then starts one failure later;
+  - a failure stored together with a 2xx does not bring back the failures that the 2xx cleared, and itself still counts;
+  - when a pause ends, a few processes may each send an Envelope.
+- **Requests per pause**, with the default retries and Envelopes sent **one after another**:
+
+  | The server | Requests before the pause |
+  |---|---|
+  | cannot be connected to | 1 to 1 + `max_retries` = 3 attempts, see below |
+  | answers 408 or 429 | 1 |
+  | answers 502, 503 or 504 | 1 + `max_retries` = 3 |
+  | answers 500 to everything | 5: 3 for the first Envelope, 1 for the second and 1 for the third |
+  | answers another 5xx, or not in time | 3, one per Envelope |
+
+  While the count of failures is above zero, Envelopes are sent without the retries of `transport.retry`. When the cache
+  cannot tell the count, they keep them, as with a count of zero. An explicit order (below) always keeps its retries.
+
+  **Envelopes that start together each keep their retries**, because none of them knows the answer of the others: N
+  Envelopes cost up to N × (1 + `max_retries`) requests, as in 1.30.1. In `async` mode these are all Envelopes of one
+  request or command (at most 100 are open at a time), so ten captures against a server that answers 500 to everything
+  can cost 30 requests. The same holds for N processes that fail at the same moment.
+- **Attempts without a connection** depend on the HTTP client. Symfony's `RetryableHttpClient` repeats an attempt whose
+  client reports an empty `primary_ip`, and the bundle has no say in it. The pause starts after the first Envelope in
+  every case.
+  - Host name that does not resolve: 1 + `max_retries` attempts, fewer when `timeout` ends first. None reaches a server.
+  - Refused connection, native PHP client: 1 (3 through a proxy). AMP client: 3, also after a TLS failure. This comes
+    from reading the code of `symfony/http-client` 8.2, not from a test.
+  - Refused connection, curl client: 1 + `max_retries` attempts (3 with the defaults), because libcurl reports an empty
+    `primary_ip` (measured with curl 8.24.0).
+- **An Envelope answered with 500** (or any other failure) after its retries is dropped, in every mode. In `messenger`
+  mode the message is acknowledged: it is not sent again and does not reach a failure transport.
+- **Commands**: `nowo:beacon:deploy` and `nowo:beacon:self-test` (also its [HTTP endpoint](USAGE.md)) are explicit
+  orders. The pause does not stop them, also when a Messenger worker sends their Envelope, and an accepted one ends it,
+  as a successful `nowo:beacon:test` does. For the self-test kinds that a listener or a worker reports (uncaught errors,
+  PHP warning, Messenger failure) the pause ends first; if the server is still down it starts again with the same
+  length. `nowo:beacon:messenger-report` and `nowo:beacon:scheduler-catalog` respect the pause. All of them print "sent"
+  only when Beacon accepted the Envelope, "queued" when a worker has to send it, "not confirmed" when a Beacon client of
+  the application took it (a decorator does not report the answer, and the pause applies to it), and "not sent"
+  otherwise. A server that is down or refuses keeps the exit code 0, so a deploy does not fail because of it.
+- **Return value**: `capture*()` still returns the event id of an Envelope dropped by the pause, as it does for one that
+  Beacon refused; `null` means that it could not be built or handed over.
+- **Destination**: a pause belongs to one origin (scheme, host, port) and project. Processes and applications with the
+  same pool share it. The cache keys are hashes; no DSN, key or host name is stored.
+- **Log** (channel of the application, level `error`, so that a production handler with `action_level: error` writes it):
+  `Envelopes to Beacon are paused: they are dropped until the pause ends.` once, with the reason (HTTP status or
+  exception class), the seconds and the Envelopes dropped in the previous pause; `Beacon takes requests again: the pause
+  of the Envelopes ended.` with the number dropped, at the first accepted Envelope (`warning` when none was dropped).
+  The counts are approximate when several processes drop at the same time, and a process that fails at the same instant
+  may repeat a record. Beacon's own Monolog handler skips them.
+- **Cache**: `transport.pause.cache` is the service id of a PSR-6 pool, `cache.app` by default. All processes share the
+  pause and the count of failures through it. **If your `cache.app` is on the database, name another pool here** (Redis,
+  or the filesystem when there is one server): the calls below would be queries on the application's connection, inside
+  its open transaction, and would be missing exactly when the database is what fails.
+
+  | Envelope | Reads | Writes |
+  |---|---|---|
+  | normal, accepted | 4 | 0 |
+  | accepted, when a failure is counted | 7 | 1 |
+  | accepted, up to 5 minutes after that | 6 | 0 |
+  | counted failure: first, second, third | 4, 6, 8 | 1, 1, 2 |
+  | dropped by the pause | 2 | 1 |
+
+  In `messenger` mode the worker makes them, in `async` mode those of the answer come after the response.
+- **A cache that fails, is slow or keeps nothing** raises nothing: Envelopes are sent as in 1.30.1, without a pause. The
+  capture that meets an unreachable cache waits for the connect timeout of that cache. After a failure, or a call of more
+  than 0.5 s, the process leaves the cache alone for 30 s. Under PHP-FPM each request that captures waits once.
+- **Clocks** of several servers may differ by up to 60 s; a pause is then shorter or longer by that much.
+- Metrics, usage counts and remote Messenger commands do not use this pause.
 
 ### `send.*` context switches
 
@@ -646,6 +748,7 @@ Run `bin/console cache:clear` after adding a new file.
 - `ignore_routes` and `http_transaction_sample_rate` only affect `auto_http_transaction`; exceptions on those routes are still reported.
 - `monolog_handler` applies the same ignore rule as the listeners (`Support\IgnoredException`): the main `ignore_exceptions`, plus `monolog_handler.ignore_exceptions`, plus HTTP 4xx when `monolog_handler.ignore_http_client_errors` is true. Only Beacon skips the record; it still bubbles to the other handlers. Records without `context.exception` are forwarded as messages as before.
 - `monolog_handler` never forwards the bundle transport's own logs (context flag `nowo_beacon_transport`, `EnvelopeTransport::LOG_CONTEXT_FLAG`): reporting a failed send through the same transport would loop while the receiver is down. Other handlers still receive them.
+- `capture*()` never throws (1.31+): an Envelope that cannot be built or queued is dropped, one `error` record names the exception class, and the method returns `null`. There is one record per dropped Envelope: while a queue is down, an application with automatic transactions writes one per request, and with a `fingers_crossed` handler each one also writes the buffered debug records and may reach your alerts. Exclude or limit it there (deduplication handler, or a filter on this message) if that is too much. What is logged or captured while an Envelope is handed over is not sent to Beacon.
 - `timeout` applies to the synchronous HTTP request path.
 - `verify_peer: false` also disables host verification in the underlying HTTP client and should stay limited to local dev.
 - Enabling `send.user` or `send.client` transmits identifiers that may be personal data; align with GDPR / privacy policy and legal pages on the Beacon UI.

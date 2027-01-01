@@ -214,6 +214,48 @@ jobs:
       - name: Run PHPStan
         run: composer phpstan
 
+  # Lowest versions of every dependency (composer.json floors, for example doctrine/dbal 3.8 and PHPUnit 10.5) on the
+  # lowest PHP and Symfony cell. The other jobs resolve the highest versions, so only this one sees a floor that broke.
+  test-lowest:
+    name: PHP 8.2 - Symfony 7.4 - lowest dependencies
+    needs: changes
+    # Light mode: skipped (a skipped non-matrix job reports its own name as success).
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'light' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          # apcu + pcntl/posix: the usage shared-store tests (APCu store, forked FPM-like processes)
+          extensions: json, apcu, pcntl, posix
+          ini-values: apc.enable_cli=1
+          coverage: none
+          tools: composer:v2
+
+      - name: Override Composer platform PHP (composer.json pins the minimum PHP for the lock)
+        run: composer config platform.php "8.2.99"
+
+      - name: Install the lowest dependencies with Symfony 7.4
+        env:
+          # Test-only install of the floors, never deployed: old releases with advisories must install here.
+          COMPOSER_NO_SECURITY_BLOCKING: '1'
+          COMPOSER_NO_AUDIT: '1'
+        run: |
+          PACKAGES=$(jq -r '(.require + ."require-dev") | keys[] | select(startswith("symfony/")) | . + ":7.4.*"' composer.json)
+          composer require $PACKAGES --no-interaction --no-update
+          composer update --prefer-lowest --prefer-stable --with-all-dependencies --no-interaction --prefer-dist --no-progress
+          composer show doctrine/dbal phpunit/phpunit | grep -E '^(name|versions)'
+
+      - name: Run tests
+        env:
+          SYMFONY_DEPRECATIONS_HELPER: max[direct]=0
+        run: composer test
+
   code-style:
     name: Code Style
     runs-on: ubuntu-latest
