@@ -84,8 +84,8 @@ final class EnvelopePauseIntegrationTest extends TestCase
     {
         FakeBeacon::$status = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test double state, reset between tests)
 
-        self::assertSame(1, $this->capture($this->process(), 5));
-        self::assertSame(1, $this->capture($this->process(), 5), 'the second process opens no request');
+        self::assertSame(3, $this->capture($this->process(), 5), 'three refused connections in a row');
+        self::assertSame(3, $this->capture($this->process(), 5), 'the second process opens no request');
         self::assertSame(1, FakeBeacon::$compilations);
     }
 
@@ -96,9 +96,9 @@ final class EnvelopePauseIntegrationTest extends TestCase
         $beacon              = ['transport' => ['mode' => 'messenger']];
         $start               = microtime(true);
 
-        self::assertSame(1, $this->consume($this->process($beacon), 5));
-        self::assertSame(1, $this->consume($this->process($beacon), 5));
-        self::assertSame(1, $this->capture($this->process($beacon), 5), 'a queued Envelope is dropped by its handler');
+        self::assertSame(3, $this->consume($this->process($beacon), 5));
+        self::assertSame(3, $this->consume($this->process($beacon), 5));
+        self::assertSame(3, $this->capture($this->process($beacon), 5), 'a queued Envelope is dropped by its handler');
         self::assertLessThan(5.0, microtime(true) - $start, 'three boots, no wait');
     }
 
@@ -121,7 +121,7 @@ final class EnvelopePauseIntegrationTest extends TestCase
         $kernel             = $this->process(['transport' => ['pause' => ['cache' => 'cache.system']]], true);
         FakeBeacon::$status = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test double state, reset between tests)
 
-        self::assertSame(1, $this->capture($kernel, 5), 'cache.app fails, the chosen pool does not');
+        self::assertSame(3, $this->capture($kernel, 5), 'cache.app fails, the chosen pool does not');
     }
 
     public function testTurnedOffEveryEnvelopeOpensItsRequest(): void
@@ -130,7 +130,7 @@ final class EnvelopePauseIntegrationTest extends TestCase
 
         $kernel = $this->process(['transport' => ['pause' => false]]);
 
-        self::assertSame(3, $this->capture($kernel, 3));
+        self::assertSame(5, $this->capture($kernel, 5));
     }
 
     public function testACacheFailureForwardedToBeaconNeverLoops(): void

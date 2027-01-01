@@ -113,6 +113,34 @@
 
 ## Unreleased
 
+No configuration change is required. The pause of the Envelopes (`transport.pause`) behaves
+differently:
+
+- **A single transient failure no longer pauses.** A refused connection (or none at all), HTTP 408, 502, 503 and 504
+  count as one failure each; the third failure in a row, in all processes together, starts the pause. A 502 during a
+  blue/green recreate costs nothing: that Envelope keeps its retries, and an accepted Envelope clears the count. HTTP
+  429 still pauses at once.
+- **Shorter first pause**: 10 s instead of 30 s, then 20, 40, 80, 160 and 300 s. `Retry-After` is honoured as before
+  (at most 300 s).
+- **One probe when a pause runs out**: one Envelope of all processes is sent, without retries, while the others are
+  still dropped. If it is accepted, the pause ends and the next one starts at 10 s again; if it fails, the next pause
+  starts at once, twice as long.
+- Against a server that answers 500, 502, 503 or 504 to everything, a pause now starts after up to 5 requests (3 for the
+  first Envelope, 1 each for the next two); with 408 or a 5xx outside `retry.status_codes`, after 3. Then it costs 1
+  request per pause. Without a connection (refused, or a host name that does not resolve) the curl client makes 3 ×
+  (1 + `max_retries`) = 9 attempts before the pause. The native client with a host name that does not resolve blocks
+  on each lookup, about 10 s per Envelope with its retries: about 30 s before the pause for the three Envelopes,
+  against about 10 s in 1.31.0.
+- New metric `beacon.envelope.dropped` (with `metrics.enabled`).
+- If `transport.pause.cache` is not set and `cache.app` is on the database (`DoctrineDbalAdapter`, `PdoAdapter`,
+  `PdoTagAwareAdapter`, or built from a database DSN known at compile time), the container log
+  (profiler, `var/cache/<env>/*Compiler.log`) has a warning. Set `transport.pause.cache` to silence it; naming
+  `cache.app` there keeps the current pool.
+
+`EnvelopePause` (internal) has a new optional constructor argument `$metrics` and the method `admit()`; `failed()` now
+counts the failure unless `atOnce: true` is passed. `EnvelopeTransport::finalizeStarted()` (internal) has an optional
+`$probe` argument.
+
 ## To 1.31.0
 
 From **1.30.1**:

@@ -92,6 +92,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Follows Beacon's request and audit ZVQ on the pause of 1.31.0 (`transport.pause`).
+
+### Changed
+
+- New defaults of the pause:
+  - **First pause 10 s** (was 30 s), doubled at each further pause up to 300 s (10, 20, 40, 80, 160, 300). A
+    `Retry-After` still sets the length, at most 300 s.
+  - **Three failures in a row start it**, in all processes together. A refused connection (and any request without a
+    connection), HTTP 408, 502, 503 and 504 now count as one failure each, like 500 and a request without an answer;
+    before, one of them paused at once. A single 502 while a server is replaced loses nothing: that Envelope keeps its
+    retries. Only **HTTP 429 still pauses at once**, with its `Retry-After`: the server asks for fewer requests.
+  - **Half-open end**: when a pause runs out, one Envelope of all processes is sent as a probe, without retries; the
+    others are still dropped. Its 2xx ends the pause and forgets the count and the growth; its failure starts the next
+    pause at once, twice as long. A probe that reports nothing within 30 s lets another Envelope probe. An explicit
+    order (`nowo:beacon:deploy`, `:self-test`) still passes, and a successful `nowo:beacon:test` ends the pause without
+    a probe.
+- Without a connection (a refused connection, a host name that does not resolve), the curl client makes 1 +
+  `max_retries` attempts for each of the three Envelopes before the pause: 9 with the defaults. Against a server that
+  answers 408 or a 5xx outside `retry.status_codes` the pause comes after 3 requests, after 5 with 500, 502, 503 or
+  504.
+
+### Added
+
+- Metric `beacon.envelope.dropped` (counter, `{envelope}`): Envelopes dropped by the pause in the process, exported
+  with `metrics.enabled`. The log record at the end of a pause still gives the approximate total of all processes.
+- A compile-time warning (container log, shown in the profiler) when `transport.pause.cache` is not set and `cache.app`
+  is a `DoctrineDbalAdapter`, a `PdoAdapter` or a `PdoTagAwareAdapter` (or a subclass), also through aliases and
+  parent definitions, or an adapter that Symfony builds from a database DSN known at compile time or from a DBAL or
+  PDO connection (`cache.default_provider`). A DSN from an environment variable is only known at runtime and gives no
+  warning. Set the option, to another pool or even to `cache.app`, to remove it. Nothing else changes.
+
+### Fixed
+
+- An Envelope created while the pause called the cache or the logger was reported as "paused"; its error text now
+  says why it was dropped.
+
 ## [1.31.0] - 2027-01-01
 
 ### Added

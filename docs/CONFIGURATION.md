@@ -174,8 +174,8 @@ nowo_beacon:
 | `timeout` | `5.0` | HTTP timeout in seconds. See [Timeout hierarchy](#timeout-hierarchy-req-runtime-001). |
 | `ingest_paths` | `auto` | Which Beacon ingest paths are called. `auto`: the versioned `/api/ingest/v1/…` path first, once more on the legacy path after a 404 / 405 (older Beacon), remembered per Beacon target (origin + project id). `versioned`: always the versioned paths (Beacon ≥ 1.147). `legacy`: always the unversioned paths. See [Ingest paths](#ingest-paths-versioned-legacy-fallback). |
 | `transport.mode` | `sync` | `sync` blocks on HTTP; `async` finalizes on terminate; `messenger` queues via Symfony Messenger (`SendBeaconEnvelopeMessage`). Without a message bus, `messenger` falls back to `async`. |
-| `transport.pause.enabled` | `true` | 1.31+: after a failure that says Beacon cannot take requests, drop the Envelopes of that destination for 30 s … 5 minutes instead of opening one request each. Worst case per pause and process with the default retries: **1 request** on 408 and 429, **3** (1 + `max_retries`) on 502, 503 and 504, **5** when the server answers 500 to everything and Envelopes are sent one after another. Without a connection: 1 to 3 attempts. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
-| `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. |
+| `transport.pause.enabled` | `true` | 1.31+: after three failures in a row that say Beacon cannot take requests (HTTP 429: at once), drop the Envelopes of that destination for 10 s … 5 minutes instead of opening one request each; then one probe decides (1.31.1). Worst case before the pause, with the default retries and Envelopes sent one after another: **1 request** on 429; **5** when the server answers 500, 502, 503 or 504 (`retry.status_codes`) to everything; **3** on 408, another 5xx or no answer in time; without a connection 3 Envelopes of 1 to 1 + `max_retries` attempts each (curl: **9** attempts, for a refused connection as for a host that does not resolve); then **1 probe** per pause. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
+| `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. Left out while `cache.app` is on the database (DBAL or PDO adapter, or a database DSN known at compile time), the container log has a warning (1.31.1). |
 | `transport.retry.max_retries` | `2` | Extra attempts when Beacon answers with one of `transport.retry.status_codes` (0 … 10; `0` disables retries). Applies to `sync`, `async` and the Messenger handler. See [Retries](#retries-on-beacon-server-errors). |
 | `transport.retry.delay_ms` | `500` | Wait before the first retry, in milliseconds. |
 | `transport.retry.multiplier` | `2.0` | Factor applied to the wait before each further retry (≥ 1.0): 500 ms, 1 s, 2 s, … |
@@ -452,6 +452,7 @@ export is dropped and logged once per `flush_interval`, with the HTTP status or 
 | `scheduler.run.duration` | histogram | `s` | `scheduler.message.class`, `scheduler.outcome` |
 | `process.memory.peak` | gauge | `By` | none (only exported together with other data: a window with nothing measured, such as a health probe or `cache:clear`, sends nothing) |
 | `beacon.metrics.dropped` | counter | `1` | none (observations dropped: series cap, invalid name or value) |
+| `beacon.envelope.dropped` | counter | `{envelope}` | none (1.31.1: Envelopes dropped by the [pause](#pause-while-beacon-cannot-take-requests-131) in this process; only exported together with other data, and lost with a failed export) |
 
 `metrics.instruments.http_server` also controls the query count. Requests under `ignore_paths` are not measured. The route template comes from a map written by a cache warmer (`nowo_beacon_route_templates.php` in the build directory, the cache directory on older kernels; world-readable per the umask, and an unreadable or broken file falls back to route names): the route collection is never loaded at runtime, and a route missing from the map is labelled with its name. Run `cache:warmup` (or `cache:clear`) after changing routes.
 
@@ -596,37 +597,55 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
 
 | Outcome of a request | Effect |
 |---|---|
-| No connection (refused, DNS, TLS, connect timeout) | starts a pause at once |
-| HTTP 408, 429, 502, 503, 504 | starts a pause at once |
-| HTTP 500 and any other 5xx; the request was sent and no answer came in time | counts; the third in a row starts a pause |
-| HTTP 2xx | the count is 0 again; after a pause, the next one lasts 30 s again |
-| Other answers (3xx, 400, 401, 403, 404, 413, 422, …) | none: they concern the Envelope, the DSN or the URL, not the capacity of the server |
+| HTTP 429 | starts a pause at once |
+| No connection (refused, DNS, TLS, connect timeout); HTTP 408, 500, 502, 503, 504 and any other 5xx; the request was sent and no answer came in time | counts; the third in a row starts a pause (1.31.1; in 1.31.0 no connection, 408, 502, 503 and 504 paused at once) |
+| HTTP 2xx | the count is 0 again; the probe's 2xx ends the pause, and the next one lasts 10 s again |
+| Other answers (3xx, 400, 401, 403, 404, 413, 422, …) | none: they concern the Envelope, the DSN or the URL, not the capacity of the server (the probe that gets one lets the next Envelope probe) |
 
-- **Why a count**: a 500 or a slow answer may come from one Envelope that the server cannot process. It must not stop
-  the others, so any accepted Envelope of any process clears the count. "In a row" means all processes together, one
-  failure per Envelope (after its [retries](#retries-on-beacon-server-errors)), none older than 5 minutes. When an
-  application sends nothing but such Envelopes, the third one does pause.
-- **Slow answer or no connection**: the HTTP client reports both as a timeout. The bundle looks at whether the request
-  left: with the curl client, the bytes sent (a TLS failure is "no connection"); with other clients, the connect time.
-- **Length**: 30 s, then 60, 120, 240 and 300 s at each further pause. A `Retry-After` header (seconds or HTTP date)
-  replaces the length, from 1 s to 300 s; a longer one is cut to 300 s.
+- **Why a count**: one failure may come from one Envelope that the server cannot process, or from a moment such as a
+  blue/green recreate (one 502). It must not stop the others: that Envelope keeps its
+  [retries](#retries-on-beacon-server-errors), and any accepted Envelope of any process clears the count. "In a row"
+  means all processes together, one failure per Envelope (after its retries), none older than 5 minutes.
+- **Why 429 at once**: the server asks explicitly for fewer requests; the retries of that Envelope still wait for its
+  `Retry-After` (within `transport.retry.max_delay_ms`), and the pause lasts that `Retry-After`.
+- **Length**: 10 s, then 20, 40, 80, 160 and 300 s at each further pause. A `Retry-After` header (seconds or HTTP date)
+  of the failure that starts the pause replaces the length, from 1 s to 300 s; a longer one is cut to 300 s. It does not
+  count for the growth.
 - **Meanwhile** Envelopes are dropped at once: nothing waits, nothing is stored for later, and a Messenger consumer
-  acknowledges the message and goes on. When the time is over, the next Envelope is sent as usual. In `async` mode the
-  answers are read at the end of the request or command, so the Envelopes started before that have all opened their
-  request, with its retries.
-- **Two processes at the same moment** (there is no lock, PSR-6 has no atomic counter):
-  - two failures stored together may count as one: the pause then starts one failure later;
-  - a failure stored together with a 2xx does not bring back the failures that the 2xx cleared, and itself still counts;
-  - when a pause ends, a few processes may each send an Envelope.
+  acknowledges the message and goes on. In `async` mode the answers are read at the end of the request or command, so
+  the Envelopes started before that have all opened their request, with its retries.
+- **End (half-open, 1.31.1)**: when the time is over, **one** Envelope of all processes is sent as a probe, without
+  retries. The others stay dropped until its answer, rather than waiting or being queued: keeping them would hold
+  memory or a worker, and the pause exists so that they do not open requests.
+  - The probe is accepted: the pause ends, the count and the growth are forgotten.
+  - It fails (any failure above, 429 included): the next pause starts at once, twice as long (or its `Retry-After`).
+    So does any other failure that arrives before the probe's answer.
+  - It gets another answer, or reports nothing within 30 s (its process ended, a long `async` request): the next
+    Envelope probes.
+  - Ownership goes through the cache: a process writes a random token and reads it back; it is the probe when it reads
+    its own token. PSR-6 has no atomic "add", so a few processes may probe together: those that read "no probe" before
+    another one's write lands and write after it has read back, that is, the processes that read within about one cache
+    round trip (up to the 0.5 s slow-cache limit, beyond which a process leaves the cache alone). The window closes as
+    soon as a token is stored. Each extra probe is one more request, without retries. A cache that cannot keep the token
+    lets every Envelope through, as without a pause.
+- **Two processes at the same moment** (there is no lock and no compare-and-set: PSR-6 has no atomic counter or
+  "add"). Every race below is bounded, and none can stop Envelopes for good: each value read back is type-checked, a
+  pause never ends later than 300 s + the 60 s clock tolerance after it is read, and a probe lease never lasts more
+  than 30 s + 60 s:
+  - two failures stored together may count as one: the pause then starts one failure later. Processes that send in
+    step against a server that fails on everything can each reach 5 requests before the pause (2 processes: up to 10
+    requests against a constant 500, up to 6 against a 503 with a long `Retry-After`; measured 8 / 4);
+  - a failure stored together with a 2xx does not bring back the failures that the 2xx cleared, and itself still counts.
 - **Requests per pause**, with the default retries and Envelopes sent **one after another**:
 
   | The server | Requests before the pause |
   |---|---|
-  | cannot be connected to | 1 to 1 + `max_retries` = 3 attempts, see below |
-  | answers 408 or 429 | 1 |
-  | answers 502, 503 or 504 | 1 + `max_retries` = 3 |
-  | answers 500 to everything | 5: 3 for the first Envelope, 1 for the second and 1 for the third |
-  | answers another 5xx, or not in time | 3, one per Envelope |
+  | cannot be connected to | 3 Envelopes, 1 to 1 + `max_retries` attempts each, see below |
+  | answers 429 | 1 |
+  | answers 500, 502, 503 or 504 to everything | 5: 3 for the first Envelope, 1 for the second and 1 for the third |
+  | answers 408, another 5xx, or not in time | 3, one per Envelope |
+
+  After that, 1 request (the probe) per pause.
 
   While the count of failures is above zero, Envelopes are sent without the retries of `transport.retry`. When the cache
   cannot tell the count, they keep them, as with a count of zero. An explicit order (below) always keeps its retries.
@@ -636,8 +655,8 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   request or command (at most 100 are open at a time), so ten captures against a server that answers 500 to everything
   can cost 30 requests. The same holds for N processes that fail at the same moment.
 - **Attempts without a connection** depend on the HTTP client. Symfony's `RetryableHttpClient` repeats an attempt whose
-  client reports an empty `primary_ip`, and the bundle has no say in it. The pause starts after the first Envelope in
-  every case.
+  client reports an empty `primary_ip`, and the bundle has no say in it. The pause starts after the third Envelope in
+  every case (1.31.1; after the first in 1.31.0). Figures per Envelope:
   - Host name that does not resolve: 1 + `max_retries` attempts, fewer when `timeout` ends first. None reaches a server.
   - Refused connection, native PHP client: 1 (3 through a proxy). AMP client: 3, also after a TLS failure. This comes
     from reading the code of `symfony/http-client` 8.2, not from a test.
@@ -662,11 +681,23 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   exception class), the seconds and the Envelopes dropped in the previous pause; `Beacon takes requests again: the pause
   of the Envelopes ended.` with the number dropped, at the first accepted Envelope (`warning` when none was dropped).
   The counts are approximate when several processes drop at the same time, and a process that fails at the same instant
-  may repeat a record. Beacon's own Monolog handler skips them.
+  may repeat a record. Beacon's own Monolog handler skips them. Each process also counts exactly what it dropped in the
+  metric `beacon.envelope.dropped` (with `metrics.enabled`; see [Built-in instruments](#built-in-instruments)). An
+  Envelope created while the pause calls the cache or the logger (a cache warning forwarded to Beacon) is dropped too,
+  with an error text that says so; it is not counted.
 - **Cache**: `transport.pause.cache` is the service id of a PSR-6 pool, `cache.app` by default. All processes share the
   pause and the count of failures through it. **If your `cache.app` is on the database, name another pool here** (Redis,
-  or the filesystem when there is one server): the calls below would be queries on the application's connection, inside
-  its open transaction, and would be missing exactly when the database is what fails.
+  or the filesystem when there is one server): the calls below would be database queries (on a DBAL or PDO pool, on the
+  application's connection, inside its open transaction; from a DSN, on a connection of their own), and would be
+  missing exactly when the database is what fails. When `transport.pause.cache` is
+  left out and `cache.app` is on the database, the container compilation log has a warning (1.31.1; profiler "Logs →
+  Container", or `var/cache/<env>/*Compiler.log` in debug mode). Set the option to remove it, to `cache.app` too if
+  that is your choice. Detected, through aliases and parent definitions: a `DoctrineDbalAdapter`, `PdoAdapter` or
+  `PdoTagAwareAdapter` (or a subclass), and an adapter that Symfony builds from `cache.default_provider`
+  (symfony/cache 8.2) when its DSN is known at compile time and has a server database scheme (`mysql:`, `pgsql:`,
+  `oci:`, `sqlsrv:`; `sqlite:` is a local file and is fine) or its provider is a DBAL or `PDO` connection. **Not
+  detected**: a DSN that comes from an environment variable (it is only known at runtime), and a pool of your own whose
+  class does not say it is on the database.
 
   | Envelope | Reads | Writes |
   |---|---|---|
@@ -675,12 +706,18 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   | accepted, up to 5 minutes after that | 6 | 0 |
   | counted failure: first, second, third | 4, 6, 8 | 1, 1, 2 |
   | dropped by the pause | 2 | 1 |
+  | the probe, accepted (no `isCounting()`: it has no retries anyway) | 7 | 1, and 1 delete |
+  | dropped while the probe runs | 3 | 1 |
 
   In `messenger` mode the worker makes them, in `async` mode those of the answer come after the response.
 - **A cache that fails, is slow or keeps nothing** raises nothing: Envelopes are sent as in 1.30.1, without a pause. The
   capture that meets an unreachable cache waits for the connect timeout of that cache. After a failure, or a call of more
   than 0.5 s, the process leaves the cache alone for 30 s. Under PHP-FPM each request that captures waits once.
 - **Clocks** of several servers may differ by up to 60 s; a pause is then shorter or longer by that much.
+- **Debug mode in a worker**: with the profiler, Symfony wraps `cache.app` in a `TraceableAdapter` that records every
+  call until the kernel is reset. In a FrankenPHP worker with `kernel.reset` off (or a long Messenger consumer in
+  `dev`) that list grows with each Envelope. Production is not concerned; in `dev`, name another pool here or let the
+  kernel reset.
 - Metrics, usage counts and remote Messenger commands do not use this pause.
 
 ### `send.*` context switches

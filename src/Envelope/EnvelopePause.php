@@ -8,6 +8,7 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Nowo\BeaconBundle\Dsn\BeaconDsn;
+use Nowo\BeaconBundle\Metrics\MetricAggregator;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
@@ -25,6 +26,8 @@ use function intdiv;
 use function is_array;
 use function is_float;
 use function is_int;
+use function is_string;
+use function max;
 use function microtime;
 use function min;
 use function random_bytes;
@@ -41,21 +44,27 @@ use const ARRAY_FILTER_USE_BOTH;
  * - Shared between processes through a cache pool (`cache.app` by default), items per destination (origin and project
  *   id, hashed: never a key or a DSN). Without a cache that keeps values there is no pause: every Envelope opens its
  *   request, as before 1.31.
- * - Starts at once when the server cannot take any request: no connection, HTTP 408, 429, 502, 503 or 504. Another 5xx
- *   and a request without an answer may be caused by that one Envelope: they start it after {@see FAILURES_IN_A_ROW} in
- *   a row in all processes together, none of them older than {@see MAX_SECONDS}. Any 2xx clears that count. While it
- *   is above zero, Envelopes are sent without retries ({@see isCounting()}).
+ * - Starts after {@see FAILURES_IN_A_ROW} failures in a row in all processes together, none of them older than
+ *   {@see MAX_SECONDS}: no connection, HTTP 408, any 5xx, a request without an answer (1.31.1; before, no connection,
+ *   502, 503 and 504 started it at once). A single failure, such as one 502 while a server is replaced, pauses
+ *   nothing. Only HTTP 429 starts it at once: the server asks for fewer requests. Any 2xx clears the count. While it is
+ *   above zero, Envelopes are sent without retries ({@see isCounting()}).
  * - Lasts {@see INITIAL_SECONDS}, doubled at each further pause up to {@see MAX_SECONDS}. A readable `Retry-After`
  *   replaces that length (1 … {@see MAX_SECONDS} seconds) and does not count for the growth. Other answers (3xx, other
  *   4xx) concern the Envelope, the credentials or the URL: they neither start nor end anything.
- * - Ends by time. The first 2xx after it forgets the growth. A 2xx that arrives during a pause ends it when the pause
- *   came from a count or when the send ignored the pause ({@see ignoring()}); after a refused connection or a 503 it
- *   belongs to a request started before and is ignored.
+ * - Half-open end (1.31.1): when the time is over, ONE Envelope of all processes is sent as a probe, without retries
+ *   ({@see PROBE}); the others are still dropped. Its 2xx ends the pause and forgets the count and the growth; its
+ *   failure starts the next pause at once, twice as long. A probe that reports nothing within {@see PROBE_SECONDS}
+ *   (a process that ended) lets the next Envelope probe. The probe is owned through the cache: write a random token,
+ *   read it back ({@see claimProbe()}).
+ * - A 2xx that arrives during a pause ends it when the pause came from a count or when the send ignored the pause
+ *   ({@see ignoring()}); after a 429 it belongs to a request started before and is ignored.
  * - There is no lock. Failures are a list of ids and a 2xx writes the ids it saw to another item, so a failure saved at
  *   the same moment cannot bring them back. Two failures saved at the same moment may count as one: the pause then
- *   starts one failure later. When a pause ends, a few processes may try at the same time.
+ *   starts one failure later.
  * - Two log records per pause: that it began (error), and, on the first 2xx after it, how many Envelopes were dropped
- *   (error, or warning for none). Counts are approximate across processes (no atomic increment in PSR-6).
+ *   (error, or warning for none). Counts are approximate across processes (no atomic increment in PSR-6). Each dropped
+ *   Envelope is also counted exactly, per process, in the metric {@see DROPPED_METRIC} when metrics are on.
  *
  * Nothing about a destination is kept in the service (worker mode): only flags that are set during a call, and until
  * when a slow or failing cache is left alone. Never throws.
@@ -66,15 +75,30 @@ final class EnvelopePause
 {
     public const CACHE_KEY = 'nowo_beacon_envelope_pause';
 
-    public const INITIAL_SECONDS = 30;
+    public const INITIAL_SECONDS = 10;
 
     public const MAX_SECONDS = 300;
 
     /** The growth and the dropped count of an ended pause are kept this long for the next attempt. */
     public const MEMORY_SECONDS = 3600;
 
-    /** Failures that may be caused by one Envelope start a pause after this many without a 2xx between them. */
+    /** Failures start a pause after this many without a 2xx between them (HTTP 429 at once). */
     public const FAILURES_IN_A_ROW = 3;
+
+    /** A probe that reports no answer within this time (its process ended, a long `async` request) lets another one go. */
+    public const PROBE_SECONDS = 30;
+
+    /** Counter of the Envelopes dropped by the pause, in this process (`metrics.enabled`). */
+    public const DROPPED_METRIC = 'beacon.envelope.dropped';
+
+    /** {@see admit()}: send as usual. */
+    public const SEND = 0;
+
+    /** {@see admit()}: send as the probe of a pause that has run out, without retries. */
+    public const PROBE = 1;
+
+    /** {@see admit()}: drop the Envelope. */
+    public const DROP = 2;
 
     /** Clocks of two servers may differ by this much. */
     public const CLOCK_TOLERANCE_SECONDS = 60;
@@ -98,11 +122,13 @@ final class EnvelopePause
     /**
      * @param CacheItemPoolInterface|(Closure(): (CacheItemPoolInterface|null))|null $cache a closure breaks the service cycle cache → logger → Monolog handler → client
      * @param (Closure(): float)|null $now Unix time in seconds; injectable for tests
+     * @param MetricAggregator|null $metrics counts the dropped Envelopes ({@see DROPPED_METRIC}); null without metrics
      */
     public function __construct(
         private readonly CacheItemPoolInterface|Closure|null $cache,
         private readonly ?LoggerInterface $logger = null,
         ?Closure $now = null,
+        private readonly ?MetricAggregator $metrics = null,
     ) {
         $this->now = $now ?? static fn (): float => microtime(true);
     }
@@ -157,41 +183,64 @@ final class EnvelopePause
     }
 
     /**
-     * Whether an Envelope for this destination must be dropped now. Counts the dropped one.
+     * Whether an Envelope for this destination must be dropped now. Counts the dropped one. See {@see admit()}.
+     *
+     * @phpstan-impure
      */
     public function drops(BeaconDsn $dsn): bool
     {
+        return $this->admit($dsn) === self::DROP;
+    }
+
+    /**
+     * What to do with an Envelope for this destination: {@see SEND}, {@see PROBE} (the one send let through when a
+     * pause has run out: no retries) or {@see DROP} (counted). An explicit order ({@see ignoring()}) is always sent.
+     *
+     * @return self::DROP|self::PROBE|self::SEND
+     *
+     * @phpstan-impure
+     */
+    public function admit(BeaconDsn $dsn): int
+    {
         if ($this->busy) {
-            return true;
+            return self::DROP;
         }
 
         if ($this->ignored) {
-            return false;
+            return self::SEND;
         }
 
-        $paused = false;
-        $this->guarded(function (CacheItemPoolInterface $cache) use ($dsn, &$paused): ?array {
+        $admission = self::SEND;
+        $this->guarded(function (CacheItemPoolInterface $cache) use ($dsn, &$admission): ?array {
+            $now   = ($this->now)();
             $key   = $this->key($dsn);
             $state = $this->state($cache->getItem($key)->get());
-            if ($state === null || $state['until'] <= ($this->now)()) {
+            if ($state === null || ($state['until'] <= $now && $state['ended'])) {
                 return null;
             }
 
             // Set before counting: a counter that cannot be stored does not let the Envelope through.
-            $paused = true;
-            $item   = $cache->getItem($key . '_dropped');
-            $this->storeDropped($cache, $item, $state['until'], $this->dropped($item->get(), $state['until']) + 1);
+            $admission = $state['until'] > $now ? self::DROP : $this->claimProbe($cache, $key, $state['until'], $now);
+            if ($admission === self::DROP) {
+                $item = $cache->getItem($key . '_dropped');
+                $this->storeDropped($cache, $item, $state['until'], $this->dropped($item->get(), $state['until']) + 1);
+            }
 
             return null;
         });
 
-        return $paused;
+        if ($admission === self::DROP) {
+            $this->countDropped();
+        }
+
+        return $admission;
     }
 
     /**
      * Whether failures are being counted for this destination: the next Envelopes are then sent without the retries of
      * `transport.retry`, so a server that fails on everything gets few requests before the pause starts. False when the
-     * cache cannot tell, and for an explicit order ({@see ignoring()}).
+     * cache cannot tell, and for an explicit order ({@see ignoring()}). The probe of a pause has no retries either; that
+     * comes from {@see admit()}.
      */
     public function isCounting(BeaconDsn $dsn): bool
     {
@@ -219,18 +268,21 @@ final class EnvelopePause
         if ($status >= 200 && $status < 300) {
             $this->accepted($dsn);
         } elseif ($status === 408 || $status === 429 || $status >= 500) {
-            $this->failed($dsn, 'HTTP ' . $status, $retryAfter(), in_array($status, [408, 429, 502, 503, 504], true));
+            $this->failed($dsn, 'HTTP ' . $status, $retryAfter(), $status === 429);
+        } else {
+            $this->answeredOther($dsn);
         }
     }
 
     /**
      * Reports a failure. It starts a pause at once or after {@see FAILURES_IN_A_ROW}, unless one is on already (another
-     * process, or a request started before it).
+     * process, or a request started before it). When a pause has run out and no 2xx has ended it yet (half-open), any
+     * failure starts the next pause at once: the probe, or a request started before, found the server still failing.
      *
      * @param string $reason an HTTP status or an exception class, nothing else
-     * @param bool $atOnce false when the Envelope itself may be the cause
+     * @param bool $atOnce false (default, 1.31.1) to count the failure ({@see FAILURES_IN_A_ROW}); true for HTTP 429 only
      */
-    public function failed(BeaconDsn $dsn, string $reason, ?string $retryAfter = null, bool $atOnce = true): void
+    public function failed(BeaconDsn $dsn, string $reason, ?string $retryAfter = null, bool $atOnce = false): void
     {
         $this->guarded(function (CacheItemPoolInterface $cache) use ($dsn, $reason, $retryAfter, $atOnce): ?array {
             $now   = ($this->now)();
@@ -244,7 +296,7 @@ final class EnvelopePause
             $list     = $cache->getItem($key . '_failures');
             $stored   = $this->failures($list->get());
             $failures = $this->open($cache, $key, $stored, $now);
-            if (!$atOnce) {
+            if (!$atOnce && ($state === null || $state['ended'])) {
                 $failures[bin2hex(random_bytes(6))] = (int) $now;
                 if (count($failures) < self::FAILURES_IN_A_ROW) {
                     $cache->save($list->set($failures)->expiresAfter(self::MAX_SECONDS));
@@ -261,7 +313,7 @@ final class EnvelopePause
                 $seconds = $growth;
             }
 
-            $cache->save($item->set(['until' => $now + $seconds, 'growth' => $growth, 'counted' => !$atOnce])->expiresAfter($seconds + self::MEMORY_SECONDS));
+            $cache->save($item->set(['until' => $now + $seconds, 'growth' => $growth, 'counted' => !$atOnce, 'ended' => false])->expiresAfter($seconds + self::MEMORY_SECONDS));
             if (($this->state($cache->getItem($key)->get())['until'] ?? 0.0) <= $now) {
                 // The cache keeps nothing (null adapter, failing backend): there is no pause to announce.
                 return null;
@@ -276,8 +328,8 @@ final class EnvelopePause
     }
 
     /**
-     * Ends the pause of a destination, if any. A failure that follows starts one of the same length: repeated tests
-     * against a server that is down do not make it grow.
+     * Ends the pause of a destination, if any, without a probe: every Envelope is sent again. A pause that follows
+     * has the same length: repeated tests against a server that is down do not make it grow.
      */
     public function lift(BeaconDsn $dsn): void
     {
@@ -286,13 +338,13 @@ final class EnvelopePause
             $key   = $this->key($dsn);
             $item  = $cache->getItem($key);
             $state = $this->state($item->get());
-            if ($state === null || $state['until'] <= $now) {
+            if ($state === null || $state['ended']) {
                 return null;
             }
 
             $dropped = $cache->getItem($key . '_dropped');
             $this->storeDropped($cache, $dropped, $now, $this->dropped($dropped->get(), $state['until']));
-            $cache->save($item->set(['until' => $now, 'growth' => intdiv($state['growth'], 2)] + $state)->expiresAfter(self::MEMORY_SECONDS));
+            $cache->save($item->set(['until' => $now, 'growth' => intdiv($state['growth'], 2), 'ended' => true] + $state)->expiresAfter(self::MEMORY_SECONDS));
 
             return null;
         });
@@ -316,7 +368,7 @@ final class EnvelopePause
 
             $dropped = $this->dropped($cache->getItem($key . '_dropped')->get(), $state['until']);
 
-            return $cache->deleteItems([$key, $key . '_dropped'])
+            return $cache->deleteItems([$key, $key . '_dropped', $key . '_probe'])
                 ? [$dropped > 0 ? 'error' : 'warning', 'Beacon takes requests again: the pause of the Envelopes ended.', $dsn, ['dropped' => $dropped]]
                 : null;
         });
@@ -371,7 +423,9 @@ final class EnvelopePause
      * Valid state of a destination. A pause that ends later than the longest one allowed (a clock that went back, a
      * foreign value) is no state, so Envelopes can never be stopped for good.
      *
-     * @return array{until: float, growth: int, counted: bool}|null
+     * `ended`: lifted by an explicit order ({@see lift()}); only the growth is kept, there is no probe.
+     *
+     * @return array{until: float, growth: int, counted: bool, ended: bool}|null
      */
     private function state(mixed $value): ?array
     {
@@ -381,7 +435,75 @@ final class EnvelopePause
 
         return $value['until'] > ($this->now)() + self::MAX_SECONDS + self::CLOCK_TOLERANCE_SECONDS
             ? null
-            : ['until' => $value['until'], 'growth' => $value['growth'], 'counted' => ($value['counted'] ?? false) === true];
+            : ['until' => $value['until'], 'growth' => min(self::MAX_SECONDS, max(0, $value['growth'])), 'counted' => ($value['counted'] ?? false) === true, 'ended' => ($value['ended'] ?? false) === true];
+    }
+
+    /**
+     * Claims the probe of the pause that ended at `$pause`: {@see PROBE} for the one process that owns it, {@see DROP}
+     * for the others.
+     *
+     * PSR-6 has no "add if absent", so ownership is a write followed by a read: a process that finds no live probe
+     * writes a random token and reads the item back; it owns the probe when it reads its own token. Of processes that
+     * write before any of them reads back, the last writer wins and the others drop. More than one probe goes out only
+     * when a process reads "no probe" before another one's write lands and writes after that one has read back: a few
+     * probes at most, one per process that reads within about one cache round trip of the first write (bounded by the
+     * {@see SLOW_CACHE_SECONDS} limit: a slower cache is left alone), and the window closes as soon as a token is
+     * stored. Each extra probe is one more request, reported like any other; none of them is retried. When the
+     * token cannot be read back (a cache that keeps nothing), the Envelope is sent: there is then no pause either.
+     *
+     * @return self::DROP|self::PROBE
+     */
+    private function claimProbe(CacheItemPoolInterface $cache, string $key, float $pause, float $now): int
+    {
+        $item = $cache->getItem($key . '_probe');
+        if ($this->probe($item->get(), $pause, $now) !== null) {
+            return self::DROP;
+        }
+
+        $token = bin2hex(random_bytes(8));
+        $cache->save($item->set(['token' => $token, 'pause' => $pause, 'until' => $now + self::PROBE_SECONDS])->expiresAfter(self::PROBE_SECONDS + self::CLOCK_TOLERANCE_SECONDS));
+        $owner = $this->probe($cache->getItem($key . '_probe')->get(), $pause, $now);
+
+        return $owner === null || $owner === $token ? self::PROBE : self::DROP;
+    }
+
+    /**
+     * Token of the live probe of the pause that ended at `$pause`; null for none, another pause or a foreign value. A
+     * probe that would last longer than {@see PROBE_SECONDS} (a clock that went back) is none.
+     */
+    private function probe(mixed $value, float $pause, float $now): ?string
+    {
+        if (!is_array($value) || !is_string($value['token'] ?? null) || ($value['pause'] ?? null) !== $pause || !is_float($value['until'] ?? null)) {
+            return null;
+        }
+
+        return $value['until'] > $now && $value['until'] <= $now + self::PROBE_SECONDS + self::CLOCK_TOLERANCE_SECONDS ? $value['token'] : null;
+    }
+
+    /**
+     * An answer that is neither a 2xx nor a failure (3xx, 4xx but 408 and 429) says nothing about the capacity of the
+     * server: during the probe of a pause it lets the next Envelope probe at once.
+     */
+    private function answeredOther(BeaconDsn $dsn): void
+    {
+        $this->guarded(function (CacheItemPoolInterface $cache) use ($dsn): ?array {
+            $key   = $this->key($dsn);
+            $state = $this->state($cache->getItem($key)->get());
+            if ($state !== null && !$state['ended'] && $state['until'] <= ($this->now)()) {
+                $cache->deleteItem($key . '_probe');
+            }
+
+            return null;
+        });
+    }
+
+    /**
+     * One more Envelope dropped by the pause, in the metrics of this process (bounded aggregate, emptied at every
+     * export; it throws nothing).
+     */
+    private function countDropped(): void
+    {
+        $this->metrics?->counter(self::DROPPED_METRIC, 1.0, [], true, '{envelope}');
     }
 
     /**

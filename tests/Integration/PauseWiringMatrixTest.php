@@ -48,7 +48,7 @@ final class PauseWiringMatrixTest extends TestCase
     }
 
     /**
-     * Configuration, Messenger, Monolog, Doctrine, requests of three captures against a server that answers 503, and
+     * Configuration, Messenger, Monolog, Doctrine, requests of three captures against a server that answers 429, and
      * for some: DSN of the credentials provider, debug mode.
      *
      * @return iterable<string, array{0: array<string, mixed>, 1: bool, 2: bool, 3: bool, 4: int, 5?: string|null, 6?: bool}>
@@ -122,7 +122,8 @@ final class PauseWiringMatrixTest extends TestCase
 
             $client = $kernel->getContainer()->get(BeaconClientInterface::class);
             self::assertInstanceOf(BeaconClientInterface::class, $client);
-            FakeBeacon::$status = 503; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test double state, reset between tests)
+            // 429 pauses at once; since 1.31.1 other failures only count (the third in a row pauses).
+            FakeBeacon::$status = 429; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test double state, reset between tests)
             for ($i = 0; $i < 3; ++$i) {
                 $client->captureMessage('message');
             }
