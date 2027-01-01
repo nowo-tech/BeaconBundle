@@ -254,7 +254,8 @@ jobs:
       - name: Run tests
         env:
           SYMFONY_DEPRECATIONS_HELPER: max[direct]=0
-        run: composer test
+        # No coverage driver in this job; without --no-coverage PHPUnit 10.5.0 turns the <coverage> config into a failing warning.
+        run: composer test -- --no-coverage
 
   code-style:
     name: Code Style
