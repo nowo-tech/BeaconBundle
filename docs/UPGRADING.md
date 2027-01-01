@@ -2,8 +2,8 @@
 
 ## Table of contents
 
-- [To 1.31.1](#to-1311)
 - [Unreleased](#unreleased)
+- [To 1.31.0](#to-1310)
 - [To 1.30.1](#to-1301)
 - [To 1.30.0](#to-1300)
 - [To 1.29.0](#to-1290)
@@ -111,9 +111,9 @@
 - [From 1.8.0 to 1.8.1](#from-180-to-181)
 - [From 1.8.1 to 1.8.2](#from-181-to-182)
 
-## To 1.31.1
+## Unreleased
 
-From **1.31.0**. No configuration change is required. The pause of the Envelopes (`transport.pause`) behaves
+No configuration change is required. The pause of the Envelopes (`transport.pause`) behaves
 differently:
 
 - **A single transient failure no longer pauses.** A refused connection (or none at all), HTTP 408, 502, 503 and 504
@@ -132,13 +132,22 @@ differently:
   on each lookup, about 10 s per Envelope with its retries: about 30 s before the pause for the three Envelopes,
   against about 10 s in 1.31.0.
 - New metric `beacon.envelope.dropped` (with `metrics.enabled`).
-- If `transport.pause.cache` is not set and `cache.app` is a `DoctrineDbalAdapter` or `PdoAdapter`, the container log
+- If `transport.pause.cache` is not set and `cache.app` is on the database (`DoctrineDbalAdapter`, `PdoAdapter`,
+  `PdoTagAwareAdapter`, or built from a database DSN known at compile time), the container log
   (profiler, `var/cache/<env>/*Compiler.log`) has a warning. Set `transport.pause.cache` to silence it; naming
   `cache.app` there keeps the current pool.
 
-`EnvelopePause` (internal) has a new optional constructor argument `$metrics` and the method `admit()`.
+`EnvelopePause` (internal) has a new optional constructor argument `$metrics` and the method `admit()`; `failed()` now
+counts the failure unless `atOnce: true` is passed. `EnvelopeTransport::finalizeStarted()` (internal) has an optional
+`$probe` argument.
 
-## Unreleased
+## To 1.31.0
+
+From **1.30.1**:
+
+```bash
+composer update nowo-tech/beacon-bundle
+```
 
 No configuration change is required. These defaults behave differently:
 

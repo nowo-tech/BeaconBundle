@@ -6,6 +6,7 @@ use Rector\Config\RectorConfig;
 use Rector\DeadCode\Rector\ClassMethod\RemoveEmptyClassMethodRector;
 use Rector\DeadCode\Rector\ClassMethod\RemoveUnusedPublicMethodParameterRector;
 use Rector\Symfony\CodeQuality\Rector\Class_\EventSubscriberToAttributeRector;
+use Rector\Symfony\Symfony40\Rector\MethodCall\ContainerBuilderCompileEnvArgumentRector;
 use Rector\Symfony\Symfony80\Rector\Class_\RemoveEraseCredentialsRector;
 use Rector\ValueObject\PhpVersion;
 
@@ -62,6 +63,11 @@ return RectorConfig::configure()
         ],
         // Public API: the rule drops a parameter of a public listener method (a signature change visible to hosts
         // that call it directly). Same files as above; revisit at the next major.
+        // The kernel fixture compiles its container as Kernel::initializeContainer() does: compile(true) would resolve
+        // env placeholders at compile time and fail on FrameworkBundle's runtime-only env defaults.
+        ContainerBuilderCompileEnvArgumentRector::class => [
+            __DIR__ . '/tests/Fixtures/PauseCacheKernel/PauseCacheKernel.php',
+        ],
         RemoveUnusedPublicMethodParameterRector::class => [
             __DIR__ . '/src/EventListener/BeaconSchedulerCheckInListener.php',
             __DIR__ . '/src/Messenger/RemoteRetry/RemoteCommandPoller.php',

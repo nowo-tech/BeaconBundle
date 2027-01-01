@@ -175,7 +175,7 @@ nowo_beacon:
 | `ingest_paths` | `auto` | Which Beacon ingest paths are called. `auto`: the versioned `/api/ingest/v1/…` path first, once more on the legacy path after a 404 / 405 (older Beacon), remembered per Beacon target (origin + project id). `versioned`: always the versioned paths (Beacon ≥ 1.147). `legacy`: always the unversioned paths. See [Ingest paths](#ingest-paths-versioned-legacy-fallback). |
 | `transport.mode` | `sync` | `sync` blocks on HTTP; `async` finalizes on terminate; `messenger` queues via Symfony Messenger (`SendBeaconEnvelopeMessage`). Without a message bus, `messenger` falls back to `async`. |
 | `transport.pause.enabled` | `true` | 1.31+: after three failures in a row that say Beacon cannot take requests (HTTP 429: at once), drop the Envelopes of that destination for 10 s … 5 minutes instead of opening one request each; then one probe decides (1.31.1). Worst case before the pause, with the default retries and Envelopes sent one after another: **1 request** on 429; **5** when the server answers 500, 502, 503 or 504 (`retry.status_codes`) to everything; **3** on 408, another 5xx or no answer in time; without a connection 3 Envelopes of 1 to 1 + `max_retries` attempts each (curl: **9** attempts, for a refused connection as for a host that does not resolve); then **1 probe** per pause. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
-| `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. Left out while `cache.app` is on the database (DBAL or PDO adapter), the container log has a warning (1.31.1). |
+| `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. Left out while `cache.app` is on the database (DBAL or PDO adapter, or a database DSN known at compile time), the container log has a warning (1.31.1). |
 | `transport.retry.max_retries` | `2` | Extra attempts when Beacon answers with one of `transport.retry.status_codes` (0 … 10; `0` disables retries). Applies to `sync`, `async` and the Messenger handler. See [Retries](#retries-on-beacon-server-errors). |
 | `transport.retry.delay_ms` | `500` | Wait before the first retry, in milliseconds. |
 | `transport.retry.multiplier` | `2.0` | Factor applied to the wait before each further retry (≥ 1.0): 500 ms, 1 s, 2 s, … |
@@ -689,9 +689,13 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   pause and the count of failures through it. **If your `cache.app` is on the database, name another pool here** (Redis,
   or the filesystem when there is one server): the calls below would be queries on the application's connection, inside
   its open transaction, and would be missing exactly when the database is what fails. When `transport.pause.cache` is
-  left out and `cache.app` is a `DoctrineDbalAdapter` or a `PdoAdapter` (or a subclass, through aliases and parent
-  definitions), the container compilation log has a warning (1.31.1; profiler "Logs → Container", or
-  `var/cache/<env>/*Compiler.log`). Set the option to remove it, to `cache.app` too if that is your choice.
+  left out and `cache.app` is on the database, the container compilation log has a warning (1.31.1; profiler "Logs →
+  Container", or `var/cache/<env>/*Compiler.log` in debug mode). Set the option to remove it, to `cache.app` too if
+  that is your choice. Detected, through aliases and parent definitions: a `DoctrineDbalAdapter`, `PdoAdapter` or
+  `PdoTagAwareAdapter` (or a subclass), and an adapter that Symfony builds from `cache.default_provider` /
+  `cache.dsn` when its DSN is known at compile time and has a database scheme (`mysql:`, `pgsql:`, `sqlite:`, `pdo-…`,
+  …) or its provider is a DBAL or `PDO` connection. **Not detected**: a DSN that comes from an environment variable
+  (it is only known at runtime), and a pool of your own whose class does not say it is on the database.
 
   | Envelope | Reads | Writes |
   |---|---|---|
