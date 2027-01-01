@@ -75,7 +75,7 @@ final class DeliveryTest extends TestCase
     protected function setUp(): void
     {
         $this->pause = new EnvelopePause(new ArrayAdapter());
-        $this->pause->failed(self::dsn(), 'HTTP 503');
+        $this->pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
     }
 
     private static function dsn(): BeaconDsn

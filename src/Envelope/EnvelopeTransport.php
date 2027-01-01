@@ -105,7 +105,7 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
             return $this->fromCore($response);
         }
 
-        return $this->finalizeStarted($response, $versioned, $envelopeBody);
+        return $this->finalizeStarted($response, $versioned, $envelopeBody, $admission === EnvelopePause::PROBE);
     }
 
     /**
@@ -138,12 +138,13 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
 
     /**
      * Start the HTTP POST and return what {@see finalizeStarted()} needs: the response, whether it went to the
-     * versioned path, and the body when a legacy resend is possible (versioned path in auto mode; null otherwise). The
-     * body is the same string the running request already references, so keeping it costs no copy.
+     * versioned path, the body when a legacy resend is possible (versioned path in auto mode; null otherwise), and
+     * whether it is the probe of a pause (1.31.1: its legacy resend has no retries either). The body is the same string
+     * the running request already references, so keeping it costs no copy.
      *
      * @internal
      *
-     * @return array{0: ResponseInterface, 1: bool, 2: string|null}|null null when the request could not start (logged) or the destination is paused
+     * @return array{0: ResponseInterface, 1: bool, 2: string|null, 3: bool}|null null when the request could not start (logged) or the destination is paused
      */
     public function startProbeAwareRequest(string $envelopeBody): ?array
     {
@@ -153,10 +154,11 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
         }
 
         $versioned = $this->ingestPaths->useVersioned($this->dsn);
-        $response  = $this->request($envelopeBody, $versioned, $admission === EnvelopePause::PROBE);
+        $probe     = $admission === EnvelopePause::PROBE;
+        $response  = $this->request($envelopeBody, $versioned, $probe);
         $keep      = $versioned && $this->ingestPaths->mayFallBack() ? $envelopeBody : null;
 
-        return $response instanceof ResponseInterface ? [$response, $versioned, $keep] : null;
+        return $response instanceof ResponseInterface ? [$response, $versioned, $keep, $probe] : null;
     }
 
     /**
@@ -165,14 +167,16 @@ final class EnvelopeTransport implements EnvelopeTransportInterface
      * Logs exactly one outcome, with the URL actually used.
      *
      * @internal
+     *
+     * @param bool $probe the request is the probe of a pause: the legacy resend is not retried either
      */
-    public function finalizeStarted(ResponseInterface $response, bool $versioned, ?string $bodyForFallback): TransportResult
+    public function finalizeStarted(ResponseInterface $response, bool $versioned, ?string $bodyForFallback, bool $probe = false): TransportResult
     {
         if ($versioned && $bodyForFallback !== null) {
             $status = $this->statusOf($response);
             if ($status !== null && $this->ingestPaths->versionedAnswered($this->dsn, $status)) {
                 $response->cancel();
-                $legacy = $this->request($bodyForFallback, false);
+                $legacy = $this->request($bodyForFallback, false, $probe);
                 if ($legacy instanceof CoreTransportResult) {
                     return $this->fromCore($legacy);
                 }

@@ -39,7 +39,9 @@ use Throwable;
 
 use function array_push;
 use function array_shift;
+use function implode;
 use function serialize;
+use function str_contains;
 use function unserialize;
 
 /**
@@ -458,6 +460,39 @@ final class EnvelopeTransportPauseTest extends TestCase
         self::assertNotNull($next);
         self::assertFalse($transport->finalizeResponse($next));
         self::assertSame(7, $this->requests);
+    }
+
+    /**
+     * ZVS L2: the probe reaches an older Beacon (404 on the versioned path) that fails on the legacy path: the legacy
+     * resend is not retried either, in `sync` and in `async` mode.
+     */
+    public function testTheLegacyResendOfTheProbeIsOneAttempt(): void
+    {
+        foreach (['sync', 'async'] as $mode) {
+            $this->requests = 0;
+            $urls           = [];
+            $client         = new MockHttpClient(function (string $method, string $url) use (&$urls): MockResponse {
+                ++$this->requests;
+                $urls[] = $url;
+
+                return new MockResponse('', ['http_code' => str_contains($url, '/ingest/v1/') ? 404 : 500]);
+            });
+            $pause = $this->pause();
+            $pause->failed(self::dsn(), 'HTTP 429', atOnce: true);
+            $this->time += 10;
+            $transport = new EnvelopeTransport(IngestHttpClientFactory::create($client, delayMs: 0, jitter: 0.0, boundRetryAfter: true), self::dsn(), pause: $pause);
+
+            if ($mode === 'sync') {
+                self::assertFalse($transport->send("envelope\n"));
+            } else {
+                $async = new AsyncEnvelopeTransport($transport);
+                self::assertTrue($async->send("envelope\n"));
+                $async->flush();
+            }
+
+            self::assertSame(2, $this->requests, $mode . ': ' . implode(', ', $urls));
+            self::assertTrue($pause->drops(self::dsn()), $mode . ': the failed probe started the next pause');
+        }
     }
 
     public function testAnEnvelopeCausedByTheCacheCallIsNotCalledPaused(): void

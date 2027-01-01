@@ -280,9 +280,9 @@ final class EnvelopePause
      * failure starts the next pause at once: the probe, or a request started before, found the server still failing.
      *
      * @param string $reason an HTTP status or an exception class, nothing else
-     * @param bool $atOnce false to count the failure ({@see FAILURES_IN_A_ROW}); true for HTTP 429 only
+     * @param bool $atOnce false (default, 1.31.1) to count the failure ({@see FAILURES_IN_A_ROW}); true for HTTP 429 only
      */
-    public function failed(BeaconDsn $dsn, string $reason, ?string $retryAfter = null, bool $atOnce = true): void
+    public function failed(BeaconDsn $dsn, string $reason, ?string $retryAfter = null, bool $atOnce = false): void
     {
         $this->guarded(function (CacheItemPoolInterface $cache) use ($dsn, $reason, $retryAfter, $atOnce): ?array {
             $now   = ($this->now)();
@@ -444,10 +444,11 @@ final class EnvelopePause
      *
      * PSR-6 has no "add if absent", so ownership is a write followed by a read: a process that finds no live probe
      * writes a random token and reads the item back; it owns the probe when it reads its own token. Of processes that
-     * write before any of them reads back, the last writer wins and the others drop. Two probes go out only when one
-     * process reads "no probe" before another one's write lands and writes after that one has read back: the window is
-     * the time between one read and one write of the same process (one cache round trip), and it closes as soon as a
-     * token is stored. Each extra probe is one more request, reported like any other; none of them is retried. When the
+     * write before any of them reads back, the last writer wins and the others drop. More than one probe goes out only
+     * when a process reads "no probe" before another one's write lands and writes after that one has read back: a few
+     * probes at most, one per process that reads within about one cache round trip of the first write (bounded by the
+     * {@see SLOW_CACHE_SECONDS} limit: a slower cache is left alone), and the window closes as soon as a token is
+     * stored. Each extra probe is one more request, reported like any other; none of them is retried. When the
      * token cannot be read back (a cache that keeps nothing), the Envelope is sent: there is then no pause either.
      *
      * @return self::DROP|self::PROBE

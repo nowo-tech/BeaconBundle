@@ -31,7 +31,7 @@ final class AsyncEnvelopeTransport implements FlushableEnvelopeTransportInterfac
 {
     public const DEFAULT_MAX_PENDING = 100;
 
-    /** @var list<array{0: ResponseInterface, 1: bool, 2: string|null, 3: string|null}> response, versioned path, body kept for a legacy retry, body kept for the 401 callback */
+    /** @var list<array{0: ResponseInterface, 1: bool, 2: string|null, 3: string|null, 4: bool}> response, versioned path, body kept for a legacy retry, body kept for the 401 callback, probe of a pause */
     private array $pending = [];
 
     /**
@@ -57,7 +57,7 @@ final class AsyncEnvelopeTransport implements FlushableEnvelopeTransportInterfac
             return false;
         }
 
-        $entry = [$started[0], $started[1], $started[2], $this->onUnauthorized instanceof Closure ? $envelopeBody : null];
+        $entry = [$started[0], $started[1], $started[2], $this->onUnauthorized instanceof Closure ? $envelopeBody : null, $started[3]];
 
         while (count($this->pending) >= max(1, $this->maxPending)) {
             // @igor-ignore - Not shared worker service state.
@@ -104,12 +104,12 @@ final class AsyncEnvelopeTransport implements FlushableEnvelopeTransportInterfac
     }
 
     /**
-     * @param array{0: ResponseInterface, 1: bool, 2: string|null, 3: string|null} $entry
+     * @param array{0: ResponseInterface, 1: bool, 2: string|null, 3: string|null, 4: bool} $entry
      */
     private function finalize(array $entry): void
     {
         try {
-            $result = $this->inner->finalizeStarted($entry[0], $entry[1], $entry[2]);
+            $result = $this->inner->finalizeStarted($entry[0], $entry[1], $entry[2], $entry[4]);
             if ($entry[3] !== null && $this->onUnauthorized instanceof Closure && $result->getStatusCode() === 401) {
                 ($this->onUnauthorized)($entry[3], $result);
             }

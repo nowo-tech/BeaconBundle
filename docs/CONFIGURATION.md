@@ -174,7 +174,7 @@ nowo_beacon:
 | `timeout` | `5.0` | HTTP timeout in seconds. See [Timeout hierarchy](#timeout-hierarchy-req-runtime-001). |
 | `ingest_paths` | `auto` | Which Beacon ingest paths are called. `auto`: the versioned `/api/ingest/v1/…` path first, once more on the legacy path after a 404 / 405 (older Beacon), remembered per Beacon target (origin + project id). `versioned`: always the versioned paths (Beacon ≥ 1.147). `legacy`: always the unversioned paths. See [Ingest paths](#ingest-paths-versioned-legacy-fallback). |
 | `transport.mode` | `sync` | `sync` blocks on HTTP; `async` finalizes on terminate; `messenger` queues via Symfony Messenger (`SendBeaconEnvelopeMessage`). Without a message bus, `messenger` falls back to `async`. |
-| `transport.pause.enabled` | `true` | 1.31+: after three failures in a row that say Beacon cannot take requests (HTTP 429: at once), drop the Envelopes of that destination for 10 s … 5 minutes instead of opening one request each; then one probe decides (1.31.1). Worst case before the pause, with the default retries and Envelopes sent one after another: **1 request** on 429, **5** when the server answers 408 or 5xx to everything, **3** when it cannot be connected to (curl: up to 9 attempts for a host that does not resolve); then **1 probe** per pause. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
+| `transport.pause.enabled` | `true` | 1.31+: after three failures in a row that say Beacon cannot take requests (HTTP 429: at once), drop the Envelopes of that destination for 10 s … 5 minutes instead of opening one request each; then one probe decides (1.31.1). Worst case before the pause, with the default retries and Envelopes sent one after another: **1 request** on 429; **5** when the server answers 500, 502, 503 or 504 (`retry.status_codes`) to everything; **3** on 408, another 5xx or no answer in time; without a connection 3 Envelopes of 1 to 1 + `max_retries` attempts each (curl: **9** attempts, for a refused connection as for a host that does not resolve); then **1 probe** per pause. Envelopes started together (`async` mode, several processes) each keep their retries. `pause: false` is the short form. See [Pause](#pause-while-beacon-cannot-take-requests-131). |
 | `transport.pause.cache` | `cache.app` | 1.31+: service id of the PSR-6 pool that shares the pause between processes. Left out while `cache.app` is on the database (DBAL or PDO adapter), the container log has a warning (1.31.1). |
 | `transport.retry.max_retries` | `2` | Extra attempts when Beacon answers with one of `transport.retry.status_codes` (0 … 10; `0` disables retries). Applies to `sync`, `async` and the Messenger handler. See [Retries](#retries-on-beacon-server-errors). |
 | `transport.retry.delay_ms` | `500` | Wait before the first retry, in milliseconds. |
@@ -623,14 +623,18 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   - It gets another answer, or reports nothing within 30 s (its process ended, a long `async` request): the next
     Envelope probes.
   - Ownership goes through the cache: a process writes a random token and reads it back; it is the probe when it reads
-    its own token. PSR-6 has no atomic "add", so two processes may both probe when one reads "no probe" before the
-    other one's write lands and writes after the other has read back: a window of one cache round trip, closed as soon
-    as a token is stored. An extra probe is one more request, without retries. A cache that cannot keep the token
+    its own token. PSR-6 has no atomic "add", so a few processes may probe together: those that read "no probe" before
+    another one's write lands and write after it has read back, that is, the processes that read within about one cache
+    round trip (up to the 0.5 s slow-cache limit, beyond which a process leaves the cache alone). The window closes as
+    soon as a token is stored. Each extra probe is one more request, without retries. A cache that cannot keep the token
     lets every Envelope through, as without a pause.
-- **Two processes at the same moment** (there is no lock, PSR-6 has no atomic counter):
+- **Two processes at the same moment** (there is no lock and no compare-and-set: PSR-6 has no atomic counter or
+  "add"). Every race below is bounded, and none can stop Envelopes for good: each value read back is type-checked, a
+  pause never ends later than 300 s + the 60 s clock tolerance after it is read, and a probe lease never lasts more
+  than 30 s + 60 s:
   - two failures stored together may count as one: the pause then starts one failure later. Processes that send in
-    step against a server that fails on everything can each reach 5 requests before the pause (measured with 2
-    processes: 10 requests against a constant 500, 6 against a 503 with a long `Retry-After`);
+    step against a server that fails on everything can each reach 5 requests before the pause (2 processes: up to 10
+    requests against a constant 500, up to 6 against a 503 with a long `Retry-After`; measured 8 / 4);
   - a failure stored together with a 2xx does not bring back the failures that the 2xx cleared, and itself still counts.
 - **Requests per pause**, with the default retries and Envelopes sent **one after another**:
 
@@ -696,7 +700,7 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   | accepted, up to 5 minutes after that | 6 | 0 |
   | counted failure: first, second, third | 4, 6, 8 | 1, 1, 2 |
   | dropped by the pause | 2 | 1 |
-  | the probe, accepted | 9 | 1 |
+  | the probe, accepted (no `isCounting()`: it has no retries anyway) | 7 | 1, and 1 delete |
   | dropped while the probe runs | 3 | 1 |
 
   In `messenger` mode the worker makes them, in `async` mode those of the answer come after the response.

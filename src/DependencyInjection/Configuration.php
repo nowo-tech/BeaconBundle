@@ -168,7 +168,7 @@ final class Configuration implements ConfigurationInterface
                             ->defaultValue('sync')
                         ->end()
                         ->arrayNode('pause')
-                            ->info('1.31.0: stop sending Envelopes for a while when Beacon cannot take requests: after 3 failures in a row (no connection, HTTP 408, 5xx, no answer in time), at once on HTTP 429. 10 s, doubled at each further pause up to 5 minutes, or the Retry-After of the answer (at most 5 minutes). Meanwhile Envelopes are dropped at once; then one probe decides whether the pause ends or starts again (1.31.1). Shared between processes per Beacon host and project. "pause: false" turns it off.')
+                            ->info('1.31.1: stop sending Envelopes for a while when Beacon cannot take requests: after 3 failures in a row (no connection, HTTP 408, 5xx, no answer in time), at once on HTTP 429. 10 s, doubled at each further pause up to 5 minutes, or the Retry-After of the answer (at most 5 minutes). Meanwhile Envelopes are dropped at once; then one probe decides whether the pause ends or starts again (1.31.1). Shared between processes per Beacon host and project. "pause: false" turns it off.')
                             ->canBeDisabled()
                             ->children()
                                 ->scalarNode('cache')

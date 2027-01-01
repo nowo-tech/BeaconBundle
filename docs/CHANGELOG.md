@@ -108,8 +108,10 @@ Follows Beacon's request and audit ZVQ on the pause of 1.31.0 (`transport.pause`
     pause at once, twice as long. A probe that reports nothing within 30 s lets another Envelope probe. An explicit
     order (`nowo:beacon:deploy`, `:self-test`) still passes, and a successful `nowo:beacon:test` ends the pause without
     a probe.
-- Host names that do not resolve: with the curl client each of the three Envelopes makes 1 + `max_retries` attempts
-  before the pause (9 with the defaults; none reaches a server).
+- Without a connection (a refused connection, a host name that does not resolve), the curl client makes 1 +
+  `max_retries` attempts for each of the three Envelopes before the pause: 9 with the defaults. Against a server that
+  answers 408 or a 5xx outside `retry.status_codes` the pause comes after 3 requests, after 5 with 500, 502, 503 or
+  504.
 
 ### Added
 

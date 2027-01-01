@@ -10,19 +10,29 @@ use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\Reference;
 
 use function class_exists;
 use function is_a;
+use function is_array;
 use function is_string;
 use function ltrim;
+use function preg_match;
 use function sprintf;
 
 /**
  * Warns at compile time (container log) when the pause of the Envelopes uses `cache.app` without it being chosen
- * (`transport.pause.cache` left out) and `cache.app` is on the database: a {@see DoctrineDbalAdapter} or a
- * {@see PdoAdapter}, or a subclass, behind any aliases and parent definitions (audit ZVQ L1, 1.31.1). Each Envelope
- * would then query the application's database, inside its transaction, and find nothing exactly when the database is
- * what fails. Changes nothing else. Runs before Symfony's cache passes decorate the pools (profiler).
+ * (`transport.pause.cache` left out) and `cache.app` is on the database (audit ZVQ L1, 1.31.1). Each Envelope would
+ * then query the application's database, inside its transaction, and find nothing exactly when the database is what
+ * fails. Changes nothing else. Runs before Symfony's cache passes decorate the pools (profiler).
+ *
+ * On the database means, behind any aliases and parent definitions:
+ * - a {@see DoctrineDbalAdapter}, a {@see PdoAdapter} or a `PdoTagAwareAdapter` (symfony/cache 8), or a subclass;
+ * - an adapter that Symfony builds from a provider (`AbstractAdapter::createAdapter()`, `cache.default_provider` /
+ *   `cache.dsn` of symfony/cache 8) whose DSN is known at compile time and starts with a database scheme (`mysql:`,
+ *   `pgsql:`, `sqlite:`, `pdo-…`, …), or whose provider service is a Doctrine DBAL connection or a `PDO`.
+ *
+ * A DSN that comes from an environment variable is only known at runtime: it is skipped quietly (docs/CONFIGURATION.md).
  */
 final class EnvelopePauseCachePass implements CompilerPassInterface
 {
@@ -34,7 +44,13 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
     /** Parent definitions and aliases followed at most: a cycle or a very long chain gives up quietly. */
     private const MAX_HOPS = 16;
 
-    private const DATABASE_ADAPTERS = [DoctrineDbalAdapter::class, PdoAdapter::class];
+    /** A string, not `::class`: the class exists since symfony/cache 8 only. */
+    private const DATABASE_ADAPTERS = [DoctrineDbalAdapter::class, PdoAdapter::class, 'Symfony\Component\Cache\Adapter\PdoTagAwareAdapter'];
+
+    private const DATABASE_CONNECTIONS = ['Doctrine\DBAL\Connection', 'PDO'];
+
+    /** Schemes of PDO and Doctrine DBAL DSNs. */
+    private const DATABASE_DSN = '/^(?:mysql|mysqli|mariadb|pgsql|postgres|postgresql|sqlite|sqlite3|oci|oci8|sqlsrv|mssql|ibm|db2|pdo[-_][a-z0-9]+):/i';
 
     /**
      * {@inheritdoc}
@@ -50,45 +66,84 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
             return;
         }
 
-        $class = $this->classOf($container, self::POOL);
-        if ($class === null || !$this->isDatabaseAdapter($class)) {
+        $what = $this->onTheDatabase($container, self::POOL);
+        if ($what === null) {
             return;
         }
 
         $container->log($this, sprintf(
-            'nowo_beacon: the pause of the Envelopes uses "%s", a %s: each Envelope reads it on the application\'s database connection, inside its transaction. Name a pool that is not on the database (Redis, or the filesystem on one server) in "nowo_beacon.transport.pause.cache"; setting it, even to "%s", removes this warning.',
+            'nowo_beacon: the pause of the Envelopes uses "%s", %s: each Envelope reads it on the application\'s database connection, inside its transaction. Name a pool that is not on the database (Redis, or the filesystem on one server) in "nowo_beacon.transport.pause.cache"; setting it, even to "%s", removes this warning.',
             self::POOL,
-            $class,
+            $what,
             self::POOL,
         ));
     }
 
     /**
-     * Class of a service, through aliases and parent definitions; null when it cannot be told.
+     * What puts the pool on the database, for the warning (class names and a DSN scheme, never a DSN); null when it is
+     * not on the database or it cannot be told.
      */
-    private function classOf(ContainerBuilder $container, string $id): ?string
+    private function onTheDatabase(ContainerBuilder $container, string $id): ?string
     {
-        for ($hop = 0; $hop < self::MAX_HOPS; ++$hop) {
-            if ($container->hasAlias($id)) {
-                $id = (string) $container->getAlias($id);
-
-                continue;
+        $definition = $this->definition($container, $id);
+        for ($hop = 0; $definition instanceof Definition && $hop < self::MAX_HOPS; ++$hop) {
+            $factory = $definition->getFactory();
+            if (is_array($factory) && ($factory[1] ?? null) === 'createAdapter') {
+                return $this->provider($container, $definition->getArguments()[0] ?? null);
             }
 
-            if (!$container->hasDefinition($id)) {
-                return null;
+            $class = $this->resolvedClass($container, $definition);
+            if ($class !== null) {
+                return $this->isA($class, self::DATABASE_ADAPTERS) ? 'a ' . $class : null;
             }
 
-            $definition = $container->getDefinition($id);
-            $class      = $this->resolvedClass($container, $definition);
-            if ($class !== null || !$definition instanceof ChildDefinition) {
-                return $class;
-            }
-
-            $id = $definition->getParent();
+            $definition = $definition instanceof ChildDefinition ? $this->definition($container, $definition->getParent()) : null;
         }
 
         return null;
+    }
+
+    /**
+     * Provider of an adapter that Symfony builds: a connection service, or a connection built from a DSN.
+     */
+    private function provider(ContainerBuilder $container, mixed $provider): ?string
+    {
+        $definition = $provider instanceof Reference ? $this->definition($container, (string) $provider) : null;
+        if (!$definition instanceof Definition) {
+            return null;
+        }
+
+        $factory = $definition->getFactory();
+        if (is_array($factory) && ($factory[1] ?? null) === 'createConnection') {
+            $dsn = $container->getParameterBag()->resolveValue($definition->getArguments()[0] ?? null);
+            if (!is_string($dsn)) {
+                return null;
+            }
+
+            $container->resolveEnvPlaceholders($dsn, null, $usedEnvs);
+            if (($usedEnvs ?? []) !== []) {
+                // Known at runtime only.
+                return null;
+            }
+
+            return preg_match(self::DATABASE_DSN, $dsn, $scheme) === 1 ? 'an adapter built from a "' . $scheme[0] . '" DSN' : null;
+        }
+
+        $class = $this->resolvedClass($container, $definition);
+
+        return $class !== null && $this->isA($class, self::DATABASE_CONNECTIONS) ? 'an adapter on a ' . $class . ' connection' : null;
+    }
+
+    /**
+     * Definition of a service through its aliases; null when there is none.
+     */
+    private function definition(ContainerBuilder $container, string $id): ?Definition
+    {
+        for ($hop = 0; $container->hasAlias($id) && $hop < self::MAX_HOPS; ++$hop) {
+            $id = (string) $container->getAlias($id);
+        }
+
+        return $container->hasDefinition($id) ? $container->getDefinition($id) : null;
     }
 
     private function resolvedClass(ContainerBuilder $container, Definition $definition): ?string
@@ -103,10 +158,13 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
         return is_string($class) && $class !== '' ? ltrim($class, '\\') : null;
     }
 
-    private function isDatabaseAdapter(string $class): bool
+    /**
+     * @param list<string> $parents
+     */
+    private function isA(string $class, array $parents): bool
     {
-        foreach (self::DATABASE_ADAPTERS as $adapter) {
-            if ($class === $adapter || (class_exists($adapter) && class_exists($class) && is_a($class, $adapter, true))) {
+        foreach ($parents as $parent) {
+            if ($class === $parent || (class_exists($class) && is_a($class, $parent, true))) {
                 return true;
             }
         }

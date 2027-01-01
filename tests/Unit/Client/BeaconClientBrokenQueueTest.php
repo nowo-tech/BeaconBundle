@@ -191,7 +191,7 @@ final class BeaconClientBrokenQueueTest extends TestCase
 
         // The real handler, at the level of the records; the pause is called directly, so no send guards it.
         $logger->pushHandler(new BeaconMonologHandler($client, Level::Error));
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertTrue($pause->drops(self::dsn()));
         $time += 30;
         $pause->answered(self::dsn(), 202, static fn (): null => null);
@@ -210,7 +210,7 @@ final class BeaconClientBrokenQueueTest extends TestCase
         self::assertCount(4, $written->getRecords());
 
         // Outside a capture, as in the flush of the async mode or in a worker.
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(2, $requests); // @phpstan-ignore staticMethod.impossibleType (set by a closure)
         self::assertCount(5, $written->getRecords());
     }

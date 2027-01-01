@@ -96,7 +96,7 @@ final class EnvelopePauseTest extends TestCase
 
         $lengths = [];
         for ($i = 0; $i < 7; ++$i) {
-            $pause->failed(self::dsn(), 'HTTP 503');
+            $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
             $lengths[] = $left = $this->left($pause);
             $this->time += $left;
         }
@@ -104,7 +104,7 @@ final class EnvelopePauseTest extends TestCase
         self::assertSame([10, 20, 40, 80, 160, 300, 300], $lengths);
 
         $pause->answered(self::dsn(), 202, self::header(null));
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(10, $this->left($pause));
     }
 
@@ -356,7 +356,7 @@ final class EnvelopePauseTest extends TestCase
             }
         };
         $pause = $this->pause($cache);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $this->time += 10;
 
         self::assertSame(EnvelopePause::PROBE, $pause->admit(self::dsn()));
@@ -421,14 +421,14 @@ final class EnvelopePauseTest extends TestCase
 
     public function testAGrowthThatIsNoLengthIsBounded(): void
     {
-        $this->pause()->failed(self::dsn(), 'HTTP 503');
+        $this->pause()->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $key = array_keys($this->cache->getValues())[0];
         $this->cache->save($this->cache->getItem($key)->set(['until' => $this->time - 1, 'growth' => 99999]));
-        $this->pause()->failed(self::dsn(), 'HTTP 503');
+        $this->pause()->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(300, $this->left($this->pause()));
 
         $this->cache->save($this->cache->getItem($key)->set(['until' => $this->time - 1, 'growth' => -5]));
-        $this->pause()->failed(self::dsn(), 'HTTP 503');
+        $this->pause()->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(10, $this->left($this->pause()));
     }
 
@@ -512,7 +512,7 @@ final class EnvelopePauseTest extends TestCase
     public function testAnExplicitSendIgnoresThePauseAndItsSuccessEndsIt(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $pause->ignoring(static function () use ($pause): void {
             self::assertTrue($pause->isIgnored());
             self::assertFalse($pause->drops(self::dsn()));
@@ -529,15 +529,15 @@ final class EnvelopePauseTest extends TestCase
         $pause = $this->pause();
         for ($i = 0; $i < 6; ++$i) {
             $pause->lift(self::dsn());
-            $pause->failed(self::dsn(), 'HTTP 503');
+            $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
             self::assertSame(10, $this->left($pause));
         }
 
         $this->time += 10;
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(20, $this->left($pause), 'without an order it grows');
         $pause->lift(self::dsn());
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(20, $this->left($pause));
     }
 
@@ -615,9 +615,9 @@ final class EnvelopePauseTest extends TestCase
         self::assertSame(EnvelopePause::PROBE, $pause->admit(self::dsn()));
         self::assertSame([3, 1], $cache->calls(), 'the probe: claimed');
         self::assertSame([3, 1], $envelope(202), 'dropped while the probe runs');
-        $pause->isCounting(self::dsn());
+        // As EnvelopeTransport does: the probe is sent without retries, so isCounting() is not asked.
         $pause->answered(self::dsn(), 202, self::header(null));
-        self::assertSame([6, 0], $cache->calls(), 'the probe: sent and accepted');
+        self::assertSame([4, 0], $cache->calls(), 'the probe: accepted (and one deleteItems())');
         self::assertSame([6, 0], $envelope(202), 'normal again, the cleared list still exists');
     }
 
@@ -637,7 +637,7 @@ final class EnvelopePauseTest extends TestCase
             }
         };
         $pause = new EnvelopePause($this->cache, $logger, fn (): float => $this->time);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertTrue($pause->drops(self::dsn()), 'the process that opened the pause respects it');
     }
@@ -646,13 +646,13 @@ final class EnvelopePauseTest extends TestCase
     {
         $pause = $this->pause();
         $pause->lift(self::dsn());
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertTrue($pause->drops(self::dsn()));
         ++$this->time;
         $pause->lift(self::dsn());
         self::assertFalse($pause->drops(self::dsn()));
 
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertSame(1, $this->logger->records[1]['context']['dropped_in_previous_pause']);
         self::assertSame(10, $this->left($pause));
     }
@@ -670,7 +670,7 @@ final class EnvelopePauseTest extends TestCase
     {
         $this->failTimes($this->pause(), 1);
         $this->pause()->answered(self::dsn(), 202, self::header(null));
-        $this->pause()->failed(self::dsn(), 'HTTP 503');
+        $this->pause()->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $this->pause()->drops(self::dsn());
         $this->time += 10;
         self::assertSame(EnvelopePause::PROBE, $this->pause()->admit(self::dsn()));
@@ -715,10 +715,10 @@ final class EnvelopePauseTest extends TestCase
             }
         };
         $pause = $this->pause($cache);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $this->time += 30;
         $cache->full = true;
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertCount(1, $this->logger->records);
     }
@@ -738,10 +738,10 @@ final class EnvelopePauseTest extends TestCase
     public function testARefusedEnvelopeKeepsTheGrowth(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $this->time += 30;
         $pause->answered(self::dsn(), 401, self::header(null));
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertSame(20, $this->left($pause));
     }
@@ -778,9 +778,9 @@ final class EnvelopePauseTest extends TestCase
     {
         $first  = $this->pause();
         $second = $this->pause();
-        $first->failed(self::dsn(), 'HTTP 503');
+        $first->failed(self::dsn(), 'HTTP 503', atOnce: true);
         ++$this->time;
-        $second->failed(self::dsn(), 'HTTP 503');
+        $second->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $second->answered(self::dsn(), 429, self::header('250'));
         $second->answered(self::dsn(), 202, self::header(null));
 
@@ -791,7 +791,7 @@ final class EnvelopePauseTest extends TestCase
     public function testDestinationsNeverShareAPause(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertTrue($pause->drops(self::dsn('https://other:other-secret@beacon.example.test/5')), 'the keys do not matter');
         foreach ([
@@ -806,13 +806,13 @@ final class EnvelopePauseTest extends TestCase
     public function testTheLogSaysOncePerPauseThatItBeganAndHowManyEnvelopesWereDropped(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         for ($i = 0; $i < 5; ++$i) {
             self::assertTrue($this->pause()->drops(self::dsn()), 'any process counts');
         }
 
         $this->time += 30;
-        $pause->failed(self::dsn(), 'HTTP 502');
+        $pause->failed(self::dsn(), 'HTTP 502', atOnce: true);
         self::assertTrue($pause->drops(self::dsn()));
         self::assertTrue($pause->drops(self::dsn()));
         $this->time += 60;
@@ -828,7 +828,7 @@ final class EnvelopePauseTest extends TestCase
         self::assertSame(['error', 'error', 'error'], array_column($this->logger->records, 'level'));
         self::assertSame([], array_filter($this->cache->getValues()), 'nothing is left after the recovery');
 
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $this->time += 30;
         $pause->answered(self::dsn(), 202, self::header(null));
         self::assertSame('warning', $this->logger->records[4]['level'], 'nothing was dropped');
@@ -837,7 +837,7 @@ final class EnvelopePauseTest extends TestCase
     public function testNoCredentialReachesTheCacheOrTheLog(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $pause->drops(self::dsn());
 
         $dump = json_encode($this->logger->records) . serialize($this->cache->getValues());
@@ -857,7 +857,7 @@ final class EnvelopePauseTest extends TestCase
         ];
         foreach ($caches as $name => $cache) {
             $pause = $this->pause($cache);
-            $pause->failed(self::dsn(), 'HTTP 503');
+            $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
             self::assertFalse($pause->drops(self::dsn()), $name);
             $pause->answered(self::dsn(), 202, self::header(null));
             self::assertFalse($pause->isBusy(), $name);
@@ -882,7 +882,7 @@ final class EnvelopePauseTest extends TestCase
             }
         };
         $pause = $this->pause($cache);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $cache->full = true;
 
         self::assertTrue($pause->drops(self::dsn()), 'dropped although it cannot be counted');
@@ -896,7 +896,7 @@ final class EnvelopePauseTest extends TestCase
     public function testAForeignValueOrAClockThatWentBackNeverStopsEnvelopes(): void
     {
         $pause = $this->pause();
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         $key = array_keys($this->cache->getValues())[0];
 
         foreach (['x', [], ['until' => 'x', 'growth' => 30], ['until' => $this->time + 5, 'growth' => null], ['until' => $this->time + 86400, 'growth' => 30]] as $value) {
@@ -904,7 +904,7 @@ final class EnvelopePauseTest extends TestCase
             self::assertFalse($pause->drops(self::dsn()));
         }
 
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
         self::assertTrue($pause->drops(self::dsn()));
         $this->time -= 7200;
         self::assertFalse($pause->drops(self::dsn()));
@@ -917,7 +917,7 @@ final class EnvelopePauseTest extends TestCase
         $cache  = static function () use (&$pause, &$nested): never {
             self::assertInstanceOf(EnvelopePause::class, $pause); // @phpstan-ignore staticMethod.impossibleType (set by a closure)
             $nested[] = [$pause->isBusy(), $pause->drops(self::dsn())];
-            $pause->failed(self::dsn(), 'HTTP 503');
+            $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
             throw new RuntimeException('cache down');
         };
         $pause = $this->pause($cache);
@@ -936,7 +936,7 @@ final class EnvelopePauseTest extends TestCase
             }
         };
         $pause = new EnvelopePause($this->cache, $logger, fn (): float => $this->time);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertTrue($pause->drops(self::dsn()));
     }
@@ -944,7 +944,7 @@ final class EnvelopePauseTest extends TestCase
     public function testTheRealClockIsTheDefault(): void
     {
         $pause = new EnvelopePause($this->cache);
-        $pause->failed(self::dsn(), 'HTTP 503');
+        $pause->failed(self::dsn(), 'HTTP 503', atOnce: true);
 
         self::assertTrue($pause->drops(self::dsn()));
     }

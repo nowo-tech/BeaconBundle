@@ -9,9 +9,12 @@ use Nowo\BeaconBundle\DependencyInjection\NowoBeaconExtension;
 use Nowo\BeaconBundle\Envelope\EnvelopePause;
 use Nowo\BeaconBundle\Metrics\MetricAggregator;
 use Nowo\BeaconBundle\Tests\Fixtures\Cache\ApplicationDbalAdapter;
+use PDO;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Cache\Adapter\AbstractAdapter;
+use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\Adapter\DoctrineDbalAdapter;
 use Symfony\Component\Cache\Adapter\FilesystemAdapter;
 use Symfony\Component\Cache\Adapter\PdoAdapter;
@@ -101,10 +104,56 @@ final class EnvelopePauseCachePassTest extends TestCase
         yield 'factory without a class' => [static function (ContainerBuilder $c): void {
             $c->setDefinition('cache.app', (new Definition())->setFactory([new Reference('app.factory'), 'create']));
         }, false];
+        yield 'PdoTagAwareAdapter (symfony/cache 8)' => [static function (ContainerBuilder $c): void {
+            $c->register('cache.app', 'Symfony\\Component\\Cache\\Adapter\\PdoTagAwareAdapter');
+        }, true];
+        foreach (['mysql://app:pw@db/app', 'pgsql:host=db;dbname=app', 'sqlite:///%kernel.project_dir%/var/cache.db', 'pdo-mysql://db/app', 'MySQL://db/app'] as $dsn) {
+            yield 'provider DSN ' . $dsn => [self::fromProvider(new Definition(AbstractAdapter::class, [$dsn])), true];
+        }
+
+        foreach (['redis://cache:6379', 'memcached://cache', 'file:///tmp', '%env(CACHE_DSN)%', 'mysql://%env(DB_HOST)%/app'] as $dsn) {
+            yield 'provider DSN ' . $dsn => [self::fromProvider(new Definition(AbstractAdapter::class, [$dsn])), false];
+        }
+
+        yield 'provider: a DBAL connection' => [self::fromProvider(new Definition('Doctrine\\DBAL\\Connection')), true];
+        yield 'provider: PDO' => [self::fromProvider(new Definition(PDO::class)), true];
+        yield 'provider: Redis' => [self::fromProvider(new Definition('Redis')), false];
+        yield 'provider without a class' => [self::fromProvider(new Definition()), false];
+        yield 'provider DSN that is no string' => [self::fromProvider(new Definition(AbstractAdapter::class, [['mysql:']])), false];
+        yield 'provider that does not exist' => [static function (ContainerBuilder $c): void {
+            $c->setDefinition('cache.app', (new Definition(AdapterInterface::class, [new Reference('app.missing')]))->setFactory([AbstractAdapter::class, 'createAdapter']));
+        }, false];
+        yield 'provider that is no reference' => [static function (ContainerBuilder $c): void {
+            $c->setDefinition('cache.app', (new Definition(AdapterInterface::class))->setFactory([AbstractAdapter::class, 'createAdapter']));
+        }, false];
+        yield 'aliases in a cycle' => [static function (ContainerBuilder $c): void {
+            $c->setAlias('cache.app', 'app.a');
+            $c->setAlias('app.a', 'app.b');
+            $c->setAlias('app.b', 'app.a');
+        }, false];
         yield 'parents in a cycle' => [static function (ContainerBuilder $c): void {
             $c->setDefinition('cache.app', new ChildDefinition('app.a'));
             $c->setDefinition('app.a', new ChildDefinition('cache.app'));
         }, false];
+    }
+
+    /**
+     * `cache.app` as symfony/cache 8 builds it from `cache.default_provider`: an adapter chosen by its provider.
+     *
+     * @return callable(ContainerBuilder): void
+     */
+    private static function fromProvider(Definition $provider): callable
+    {
+        return static function (ContainerBuilder $c) use ($provider): void {
+            if ($provider->getClass() === AbstractAdapter::class) {
+                $provider->setFactory([AbstractAdapter::class, 'createConnection']);
+            }
+
+            $c->setParameter('kernel.project_dir', '/app');
+            $c->setDefinition('.cache_connection.x', $provider);
+            $c->setAlias('cache.default_provider', '.cache_connection.x');
+            $c->setDefinition('cache.app', (new Definition(AdapterInterface::class, [new Reference('cache.default_provider'), '', 0]))->setFactory([AbstractAdapter::class, 'createAdapter']));
+        };
     }
 
     /**
@@ -171,6 +220,9 @@ final class EnvelopePauseCachePassTest extends TestCase
         });
 
         self::assertFalse(str_contains($warnings[0], 'fixture-secret'));
+        $dsn = self::warnings(self::fromProvider(new Definition(AbstractAdapter::class, ['mysql://app:db-password@db/app'])));
+        self::assertStringContainsString('"mysql:" DSN', $dsn[0]);
+        self::assertStringNotContainsString('db-password', $dsn[0], 'only the scheme of a DSN');
         self::assertStringContainsString(DoctrineDbalAdapter::class, $warnings[0]);
     }
 }
