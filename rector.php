@@ -61,13 +61,13 @@ return RectorConfig::configure()
         RemoveEmptyClassMethodRector::class => [
             __DIR__ . '/tests/Unit/CoverageCompletionTest.php',
         ],
-        // Public API: the rule drops a parameter of a public listener method (a signature change visible to hosts
-        // that call it directly). Same files as above; revisit at the next major.
         // The kernel fixture compiles its container as Kernel::initializeContainer() does: compile(true) would resolve
         // env placeholders at compile time and fail on FrameworkBundle's runtime-only env defaults.
         ContainerBuilderCompileEnvArgumentRector::class => [
             __DIR__ . '/tests/Fixtures/PauseCacheKernel/PauseCacheKernel.php',
         ],
+        // Public API: the rule drops a parameter of a public listener method (a signature change visible to hosts
+        // that call it directly). Same files as above; revisit at the next major.
         RemoveUnusedPublicMethodParameterRector::class => [
             __DIR__ . '/src/EventListener/BeaconSchedulerCheckInListener.php',
             __DIR__ . '/src/Messenger/RemoteRetry/RemoteCommandPoller.php',

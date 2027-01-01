@@ -104,14 +104,14 @@ final class EnvelopePauseCachePassTest extends TestCase
         yield 'factory without a class' => [static function (ContainerBuilder $c): void {
             $c->setDefinition('cache.app', (new Definition())->setFactory([new Reference('app.factory'), 'create']));
         }, false];
-        yield 'PdoTagAwareAdapter (symfony/cache 8)' => [static function (ContainerBuilder $c): void {
+        yield 'PdoTagAwareAdapter (symfony/cache 8.2)' => [static function (ContainerBuilder $c): void {
             $c->register('cache.app', 'Symfony\\Component\\Cache\\Adapter\\PdoTagAwareAdapter');
         }, true];
-        foreach (['mysql://app:pw@db/app', 'pgsql:host=db;dbname=app', 'sqlite:///%kernel.project_dir%/var/cache.db', 'pdo-mysql://db/app', 'MySQL://db/app'] as $dsn) {
+        foreach (['mysql://app:pw@db/app', 'pgsql:host=db;dbname=app', 'oci:dbname=//db/app', 'sqlsrv:Server=db;Database=app', 'MySQL://db/app'] as $dsn) {
             yield 'provider DSN ' . $dsn => [self::fromProvider(new Definition(AbstractAdapter::class, [$dsn])), true];
         }
 
-        foreach (['redis://cache:6379', 'memcached://cache', 'file:///tmp', '%env(CACHE_DSN)%', 'mysql://%env(DB_HOST)%/app'] as $dsn) {
+        foreach (['redis://cache:6379', 'memcached://cache', 'file:///tmp', 'sqlite:///%kernel.project_dir%/var/cache.db', 'pdo-mysql://db/app', '%env(CACHE_DSN)%', 'mysql://%env(DB_HOST)%/app'] as $dsn) {
             yield 'provider DSN ' . $dsn => [self::fromProvider(new Definition(AbstractAdapter::class, [$dsn])), false];
         }
 
@@ -138,7 +138,7 @@ final class EnvelopePauseCachePassTest extends TestCase
     }
 
     /**
-     * `cache.app` as symfony/cache 8 builds it from `cache.default_provider`: an adapter chosen by its provider.
+     * `cache.app` as symfony/cache 8.2 builds it from `cache.default_provider`: an adapter chosen by its provider.
      *
      * @return callable(ContainerBuilder): void
      */
@@ -221,8 +221,9 @@ final class EnvelopePauseCachePassTest extends TestCase
 
         self::assertFalse(str_contains($warnings[0], 'fixture-secret'));
         $dsn = self::warnings(self::fromProvider(new Definition(AbstractAdapter::class, ['mysql://app:db-password@db/app'])));
-        self::assertStringContainsString('"mysql:" DSN', $dsn[0]);
+        self::assertStringContainsString('"mysql:" DSN: it queries a database on every Envelope.', $dsn[0]);
+        self::assertStringNotContainsString('transaction', $dsn[0], 'a DSN adapter has its own connection');
         self::assertStringNotContainsString('db-password', $dsn[0], 'only the scheme of a DSN');
-        self::assertStringContainsString(DoctrineDbalAdapter::class, $warnings[0]);
+        self::assertStringContainsString(DoctrineDbalAdapter::class . ': each Envelope reads it on the application\'s database connection, inside its transaction.', $warnings[0]);
     }
 }

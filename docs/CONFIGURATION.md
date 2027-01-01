@@ -687,15 +687,17 @@ Without a pause every Envelope opens a request, also when the last ones failed: 
   with an error text that says so; it is not counted.
 - **Cache**: `transport.pause.cache` is the service id of a PSR-6 pool, `cache.app` by default. All processes share the
   pause and the count of failures through it. **If your `cache.app` is on the database, name another pool here** (Redis,
-  or the filesystem when there is one server): the calls below would be queries on the application's connection, inside
-  its open transaction, and would be missing exactly when the database is what fails. When `transport.pause.cache` is
+  or the filesystem when there is one server): the calls below would be database queries (on a DBAL or PDO pool, on the
+  application's connection, inside its open transaction; from a DSN, on a connection of their own), and would be
+  missing exactly when the database is what fails. When `transport.pause.cache` is
   left out and `cache.app` is on the database, the container compilation log has a warning (1.31.1; profiler "Logs →
   Container", or `var/cache/<env>/*Compiler.log` in debug mode). Set the option to remove it, to `cache.app` too if
   that is your choice. Detected, through aliases and parent definitions: a `DoctrineDbalAdapter`, `PdoAdapter` or
-  `PdoTagAwareAdapter` (or a subclass), and an adapter that Symfony builds from `cache.default_provider` /
-  `cache.dsn` when its DSN is known at compile time and has a database scheme (`mysql:`, `pgsql:`, `sqlite:`, `pdo-…`,
-  …) or its provider is a DBAL or `PDO` connection. **Not detected**: a DSN that comes from an environment variable
-  (it is only known at runtime), and a pool of your own whose class does not say it is on the database.
+  `PdoTagAwareAdapter` (or a subclass), and an adapter that Symfony builds from `cache.default_provider`
+  (symfony/cache 8.2) when its DSN is known at compile time and has a server database scheme (`mysql:`, `pgsql:`,
+  `oci:`, `sqlsrv:`; `sqlite:` is a local file and is fine) or its provider is a DBAL or `PDO` connection. **Not
+  detected**: a DSN that comes from an environment variable (it is only known at runtime), and a pool of your own whose
+  class does not say it is on the database.
 
   | Envelope | Reads | Writes |
   |---|---|---|

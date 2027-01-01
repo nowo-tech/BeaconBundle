@@ -23,14 +23,15 @@ use function sprintf;
 /**
  * Warns at compile time (container log) when the pause of the Envelopes uses `cache.app` without it being chosen
  * (`transport.pause.cache` left out) and `cache.app` is on the database (audit ZVQ L1, 1.31.1). Each Envelope would
- * then query the application's database, inside its transaction, and find nothing exactly when the database is what
- * fails. Changes nothing else. Runs before Symfony's cache passes decorate the pools (profiler).
+ * then query a database (on a DBAL or PDO pool, the application's connection, inside its transaction), and find
+ * nothing exactly when the database is what fails. Changes nothing else. Runs before Symfony's cache passes decorate the pools (profiler).
  *
  * On the database means, behind any aliases and parent definitions:
- * - a {@see DoctrineDbalAdapter}, a {@see PdoAdapter} or a `PdoTagAwareAdapter` (symfony/cache 8), or a subclass;
- * - an adapter that Symfony builds from a provider (`AbstractAdapter::createAdapter()`, `cache.default_provider` /
- *   `cache.dsn` of symfony/cache 8) whose DSN is known at compile time and starts with a database scheme (`mysql:`,
- *   `pgsql:`, `sqlite:`, `pdo-…`, …), or whose provider service is a Doctrine DBAL connection or a `PDO`.
+ * - a {@see DoctrineDbalAdapter}, a {@see PdoAdapter} or a `PdoTagAwareAdapter` (symfony/cache 8.2), or a subclass;
+ * - an adapter that Symfony builds from a provider (`AbstractAdapter::createAdapter()`, `cache.default_provider` of
+ *   symfony/cache 8.2) whose DSN is known at compile time and starts with a server database scheme that Symfony
+ *   accepts (`mysql:`, `pgsql:`, `oci:`, `sqlsrv:`; not `sqlite:`, a local file), or whose provider service is a
+ *   Doctrine DBAL connection or a `PDO`.
  *
  * A DSN that comes from an environment variable is only known at runtime: it is skipped quietly (docs/CONFIGURATION.md).
  */
@@ -44,13 +45,20 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
     /** Parent definitions and aliases followed at most: a cycle or a very long chain gives up quietly. */
     private const MAX_HOPS = 16;
 
-    /** A string, not `::class`: the class exists since symfony/cache 8 only. */
+    /** A string, not `::class`: the class exists since symfony/cache 8.2 only. */
     private const DATABASE_ADAPTERS = [DoctrineDbalAdapter::class, PdoAdapter::class, 'Symfony\Component\Cache\Adapter\PdoTagAwareAdapter'];
 
     private const DATABASE_CONNECTIONS = ['Doctrine\DBAL\Connection', 'PDO'];
 
-    /** Schemes of PDO and Doctrine DBAL DSNs. */
-    private const DATABASE_DSN = '/^(?:mysql|mysqli|mariadb|pgsql|postgres|postgresql|sqlite|sqlite3|oci|oci8|sqlsrv|mssql|ibm|db2|pdo[-_][a-z0-9]+):/i';
+    /**
+     * Server database schemes that `AbstractAdapter::createConnection()` accepts (it builds a `PdoAdapter` on its own
+     * PDO connection); `sqlite:` is left out: a local file, like the filesystem pool.
+     */
+    private const DATABASE_DSN = '/^(?:mysql|pgsql|oci|sqlsrv):/i';
+
+    private const ON_THE_CONNECTION = 'each Envelope reads it on the application\'s database connection, inside its transaction';
+
+    private const ON_A_DATABASE = 'it queries a database on every Envelope';
 
     /**
      * {@inheritdoc}
@@ -66,24 +74,27 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
             return;
         }
 
-        $what = $this->onTheDatabase($container, self::POOL);
-        if ($what === null) {
+        $found = $this->onTheDatabase($container, self::POOL);
+        if ($found === null) {
             return;
         }
 
         $container->log($this, sprintf(
-            'nowo_beacon: the pause of the Envelopes uses "%s", %s: each Envelope reads it on the application\'s database connection, inside its transaction. Name a pool that is not on the database (Redis, or the filesystem on one server) in "nowo_beacon.transport.pause.cache"; setting it, even to "%s", removes this warning.',
+            'nowo_beacon: the pause of the Envelopes uses "%s", %s: %s. Name a pool that is not on the database (Redis, or the filesystem on one server) in "nowo_beacon.transport.pause.cache"; setting it, even to "%s", removes this warning.',
             self::POOL,
-            $what,
+            $found[0],
+            $found[1],
             self::POOL,
         ));
     }
 
     /**
-     * What puts the pool on the database, for the warning (class names and a DSN scheme, never a DSN); null when it is
-     * not on the database or it cannot be told.
+     * What puts the pool on the database and what that costs, for the warning (class names and a DSN scheme, never a
+     * DSN); null when it is not on the database or it cannot be told.
+     *
+     * @return array{0: string, 1: string}|null
      */
-    private function onTheDatabase(ContainerBuilder $container, string $id): ?string
+    private function onTheDatabase(ContainerBuilder $container, string $id): ?array
     {
         $definition = $this->definition($container, $id);
         for ($hop = 0; $definition instanceof Definition && $hop < self::MAX_HOPS; ++$hop) {
@@ -94,7 +105,7 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
 
             $class = $this->resolvedClass($container, $definition);
             if ($class !== null) {
-                return $this->isA($class, self::DATABASE_ADAPTERS) ? 'a ' . $class : null;
+                return $this->isA($class, self::DATABASE_ADAPTERS) ? ['a ' . $class, self::ON_THE_CONNECTION] : null;
             }
 
             $definition = $definition instanceof ChildDefinition ? $this->definition($container, $definition->getParent()) : null;
@@ -105,8 +116,10 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
 
     /**
      * Provider of an adapter that Symfony builds: a connection service, or a connection built from a DSN.
+     *
+     * @return array{0: string, 1: string}|null
      */
-    private function provider(ContainerBuilder $container, mixed $provider): ?string
+    private function provider(ContainerBuilder $container, mixed $provider): ?array
     {
         $definition = $provider instanceof Reference ? $this->definition($container, (string) $provider) : null;
         if (!$definition instanceof Definition) {
@@ -126,12 +139,12 @@ final class EnvelopePauseCachePass implements CompilerPassInterface
                 return null;
             }
 
-            return preg_match(self::DATABASE_DSN, $dsn, $scheme) === 1 ? 'an adapter built from a "' . $scheme[0] . '" DSN' : null;
+            return preg_match(self::DATABASE_DSN, $dsn, $scheme) === 1 ? ['an adapter built from a "' . $scheme[0] . '" DSN', self::ON_A_DATABASE] : null;
         }
 
         $class = $this->resolvedClass($container, $definition);
 
-        return $class !== null && $this->isA($class, self::DATABASE_CONNECTIONS) ? 'an adapter on a ' . $class . ' connection' : null;
+        return $class !== null && $this->isA($class, self::DATABASE_CONNECTIONS) ? ['an adapter on a ' . $class . ' connection', self::ON_THE_CONNECTION] : null;
     }
 
     /**
